@@ -148,16 +148,21 @@ def main():
         code, out = run([
             "gh", "run", "list",
             "--repo", "wolfram0108/WARP-transport",
-            "--workflow", "release.yml",
             "--commit", sha,
             "--limit", "10",
-            "--json", "databaseId,status,conclusion,headSha,event",
+            "--json", "databaseId,workflowName,status,conclusion,headSha,event",
         ])
         try:
             runs = json.loads(out) if code == 0 else []
         except ValueError:
             runs = []
-        if not any(r.get("headSha") == sha and r.get("status") == "completed" and r.get("conclusion") == "success" for r in runs):
+        if not any(
+            r.get("workflowName") == "Build packages"
+            and r.get("headSha") == sha
+            and r.get("status") == "completed"
+            and r.get("conclusion") == "success"
+            for r in runs
+        ):
             blockers.append("no green GitHub Actions run found for the release commit")
 
     at = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
