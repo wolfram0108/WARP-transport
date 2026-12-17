@@ -40,7 +40,7 @@ wget -qO- https://raw.githubusercontent.com/wolfram0108/WARP-transport/master/in
 
 ### Вкладка «WARP»
 
-![Вкладка WARP](assets/warp-tab-masked.png)
+![Вкладка WARP](assets/warp-tab-1.0-masked.png)
 
 Показывает основной и резервный WARP-каналы: состояние, эндпоинт, задержку, скорость в Мбит/с и время проверки.
 
@@ -60,7 +60,7 @@ wget -qO- https://raw.githubusercontent.com/wolfram0108/WARP-transport/master/in
 
 ### Вкладка «Тоннели»
 
-![Вкладка Тоннели](assets/vless-tunnels-masked.png)
+![Вкладка Тоннели](assets/vless-tunnels-1.0-masked.png)
 
 Содержит упорядоченный список VLESS-ссылок.
 
