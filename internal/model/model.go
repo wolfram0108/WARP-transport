@@ -1,5 +1,10 @@
 package model
 
+const (
+	SpeedWarmupBytes = 64 * 1024
+	SpeedTestBytes   = 1024 * 1024
+)
+
 type VLESSEntry struct {
 	ID  string `json:"id"`
 	URL string `json:"url"`

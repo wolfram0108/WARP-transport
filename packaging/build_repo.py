@@ -238,7 +238,7 @@ Installed-Size: {installed_size}
 Maintainer: wolfram0108
 Description: WARP-транспорт: WARP-каналы и VLESS-туннели до VDS с интерфейсом LuCI.
  Основной и резервный WARP-каналы с автопоиском резерва, приоритетный список
- VLESS-ссылок и параметры локального прокси/DNS для клиентов.
+ VLESS-ссылок и параметр локального SOCKS5-прокси для клиентов.
 """
     data_tgz = tar_gz(data_files)
     control_tgz = tar_gz([

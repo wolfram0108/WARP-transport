@@ -51,6 +51,12 @@ func main() {
 	} else {
 		log.SetOutput(os.Stderr)
 	}
+	if avail, err := logutil.New(store.AvailabilityLogPath, settings.AvailabilityMaxBytes, settings.AvailabilityKeep); err == nil {
+		defer avail.Close()
+		logutil.SetAvailability(avail)
+	} else {
+		log.Printf("availability log: %v", err)
+	}
 	// Bind the control port before touching kernel interfaces: a second copy
 	// must fail here without tearing down the running instance.
 	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", engine.DefaultPort))

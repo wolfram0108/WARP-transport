@@ -18,8 +18,10 @@ type RotatingWriter struct {
 }
 
 var (
-	defaultMu sync.RWMutex
-	defaultW  *RotatingWriter
+	defaultMu      sync.RWMutex
+	defaultW       *RotatingWriter
+	defaultAvailMu sync.RWMutex
+	defaultAvailW  *RotatingWriter
 )
 
 func New(path string, maxBytes int64, keep int) (*RotatingWriter, error) {
@@ -46,6 +48,18 @@ func Default() *RotatingWriter {
 	defaultMu.RLock()
 	defer defaultMu.RUnlock()
 	return defaultW
+}
+
+func SetAvailability(w *RotatingWriter) {
+	defaultAvailMu.Lock()
+	defaultAvailW = w
+	defaultAvailMu.Unlock()
+}
+
+func Availability() *RotatingWriter {
+	defaultAvailMu.RLock()
+	defer defaultAvailMu.RUnlock()
+	return defaultAvailW
 }
 
 func (w *RotatingWriter) open() error {

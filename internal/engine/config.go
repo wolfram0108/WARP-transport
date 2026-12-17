@@ -38,8 +38,6 @@ func renderConfig(st *model.State, s store.Settings) ([]byte, error) {
 	outbounds := []any{
 		map[string]any{"type": "direct", "tag": "direct"},
 		map[string]any{"type": "block", "tag": "block"},
-		map[string]any{"type": "direct", "tag": "dns-warp-a", "routing_mark": routeMarkA},
-		map[string]any{"type": "direct", "tag": "dns-warp-b", "routing_mark": routeMarkB},
 	}
 	var tags []string
 	for _, entry := range st.Vless {
@@ -62,31 +60,37 @@ func renderConfig(st *model.State, s store.Settings) ([]byte, error) {
 		"type": "selector", "tag": "auto", "outbounds": selectorOutbounds,
 		"default": "block", "interrupt_exist_connections": false,
 	})
-	primary := st.Primary
-	if primary != "a" && primary != "b" {
-		primary = "a"
-	}
 	cfg := map[string]any{
 		"log": map[string]any{"level": "warn"},
 		"inbounds": []any{
 			map[string]any{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": s.ProxyPort},
-			map[string]any{"type": "direct", "tag": "dns-in", "listen": s.DNSListen, "listen_port": s.DNSPort, "network": "udp", "override_address": "1.1.1.1", "override_port": 53},
 		},
 		"outbounds": outbounds,
-		"dns": map[string]any{
-			"servers": []any{
-				map[string]any{"tag": "remote", "type": "udp", "server": "1.1.1.1", "server_port": 53, "detour": "dns-warp-" + primary},
-			},
-			"final":          "remote",
-			"cache_capacity": 4096,
-			"disable_cache":  false,
-			"disable_expire": false,
-		},
 		"route": map[string]any{
-			"rules": []any{map[string]any{"inbound": []string{"dns-in"}, "action": "hijack-dns"}},
 			"final": "auto",
 		},
 		"experimental": map[string]any{"clash_api": map[string]any{"external_controller": "127.0.0.1:19090"}},
+	}
+	return json.MarshalIndent(cfg, "", "  ")
+}
+
+func renderLiveConfig(v *VLESS, slot string) ([]byte, error) {
+	mark := routeMarkA
+	if slot == "b" {
+		mark = routeMarkB
+	} else if slot != "a" {
+		return nil, fmt.Errorf("неизвестный слот WARP: %s", slot)
+	}
+	cfg := map[string]any{
+		"log": map[string]any{"level": "error"},
+		"inbounds": []any{
+			map[string]any{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": measurePort},
+		},
+		"outbounds": []any{
+			map[string]any{"type": "direct", "tag": "direct"},
+			vlessOutbound("vless-probe", v, mark),
+		},
+		"route": map[string]any{"final": "vless-probe"},
 	}
 	return json.MarshalIndent(cfg, "", "  ")
 }
@@ -117,7 +121,7 @@ func renderRankConfig(w *WarpFile, endpoint string, v *VLESS) ([]byte, error) {
 				"amnezia": w.Amnezia,
 			},
 		},
-		"inbounds": []any{map[string]any{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 18083}},
+		"inbounds": []any{map[string]any{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": measurePort}},
 		"outbounds": []any{
 			map[string]any{"type": "direct", "tag": "direct"},
 			map[string]any{

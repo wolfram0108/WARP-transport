@@ -17,26 +17,31 @@ import (
 )
 
 const (
-	Dir       = "/etc/warp-transport"
-	RunDir    = "/var/run/warp-transport"
-	LogPath   = "/var/log/warp-transport.log"
-	UIJSON    = "/etc/warp-transport/ui.json"
-	StateFile = "/etc/warp-transport/state.json"
+	Dir                 = "/etc/warp-transport"
+	RunDir              = "/var/run/warp-transport"
+	LogPath             = "/var/log/warp-transport.log"
+	AvailabilityLogPath = "/var/log/warp-transport-availability.log"
+	UIJSON              = "/etc/warp-transport/ui.json"
+	StateFile           = "/etc/warp-transport/state.json"
 )
 
 type Settings struct {
-	ProxyPort     int
-	DNSListen     string
-	DNSPort       int
-	CheckInterval int
-	FailThreshold int
-	MTU           int
-	LogMaxBytes   int64
-	LogKeep       int
+	ProxyPort            int
+	CheckInterval        int
+	FailThreshold        int
+	MTU                  int
+	LogMaxBytes          int64
+	LogKeep              int
+	AvailabilityMaxBytes int64
+	AvailabilityKeep     int
 }
 
 func DefaultSettings() Settings {
-	return Settings{ProxyPort: 10810, DNSListen: "127.0.0.53", DNSPort: 53, CheckInterval: 3, FailThreshold: 2, MTU: 1280, LogMaxBytes: 512 * 1024, LogKeep: 3}
+	return Settings{
+		ProxyPort: 10810, CheckInterval: 3, FailThreshold: 2, MTU: 1280,
+		LogMaxBytes: 512 * 1024, LogKeep: 3,
+		AvailabilityMaxBytes: 512 * 1024, AvailabilityKeep: 3,
+	}
 }
 
 func LoadSettings() Settings {
@@ -64,14 +69,6 @@ func LoadSettings() Settings {
 			if n > 0 && n < 65536 {
 				s.ProxyPort = n
 			}
-		case "DNS_LISTEN":
-			if v != "" {
-				s.DNSListen = v
-			}
-		case "DNS_PORT":
-			if n > 0 && n < 65536 {
-				s.DNSPort = n
-			}
 		case "CHECK_INTERVAL":
 			if n > 0 {
 				s.CheckInterval = n
@@ -91,6 +88,14 @@ func LoadSettings() Settings {
 		case "LOG_KEEP":
 			if n > 0 {
 				s.LogKeep = n
+			}
+		case "AVAIL_LOG_MAX_BYTES":
+			if n64, err := strconv.ParseInt(v, 10, 64); err == nil && n64 > 0 {
+				s.AvailabilityMaxBytes = n64
+			}
+		case "AVAIL_LOG_KEEP":
+			if n > 0 {
+				s.AvailabilityKeep = n
 			}
 		}
 	}
@@ -272,8 +277,8 @@ func SaveChannels(results []model.ChannelResult) error {
 	}
 	f := model.ChannelsFile{
 		Updated: time.Now().UTC().Format(time.RFC3339),
-		Test:    "https://speed.cloudflare.com/__down?bytes=8388608 (after 256 KiB warm-up)",
-		Bytes:   8388608,
+		Test:    fmt.Sprintf("https://speed.cloudflare.com/__down?bytes=%d (after %d KiB warm-up, body-only)", model.SpeedTestBytes, model.SpeedWarmupBytes/1024),
+		Bytes:   model.SpeedTestBytes,
 		Results: sorted,
 	}
 	b, err := json.MarshalIndent(f, "", "  ")

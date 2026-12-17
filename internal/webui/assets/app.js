@@ -300,15 +300,10 @@ function boot(root, host) {
   function renderConnection(state) {
     const c = state.connection || {};
     const proxy = c.proxy_url || c.proxy_address || 'socks5://127.0.0.1:10810';
-    const dns = (c.dns_address || '127.0.0.53') + ':' + (c.dns_port || 53);
     const proxyEl = $('#proxyValue');
-    const dnsEl = $('#dnsValue');
     const copyProxy = $('#copyProxy');
-    const copyDNS = $('#copyDNS');
     if (proxyEl) proxyEl.textContent = proxy;
-    if (dnsEl) dnsEl.textContent = dns;
     if (copyProxy) copyProxy.dataset.copy = proxy;
-    if (copyDNS) copyDNS.dataset.copy = dns;
   }
 
   function render(state) {

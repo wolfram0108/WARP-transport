@@ -21,10 +21,8 @@ func TestRenderConfigDefaultsToBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cfg struct {
+		Inbounds  []map[string]any `json:"inbounds"`
 		Outbounds []map[string]any `json:"outbounds"`
-		DNS       struct {
-			Servers []map[string]any `json:"servers"`
-		} `json:"dns"`
 	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatal(err)
@@ -63,7 +61,58 @@ func TestRenderConfigDefaultsToBlock(t *testing.T) {
 	if marks["vless-eu-a"] != routeMarkA || marks["vless-eu-b"] != routeMarkB {
 		t.Fatalf("unexpected routing marks: %v", marks)
 	}
-	if len(cfg.DNS.Servers) != 1 || cfg.DNS.Servers[0]["detour"] != "dns-warp-b" {
-		t.Fatalf("DNS detour does not follow primary slot: %v", cfg.DNS.Servers)
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := doc["dns"]; ok {
+		t.Fatalf("DNS section must not be rendered: %s", raw)
+	}
+	if len(cfg.Inbounds) != 1 || cfg.Inbounds[0]["tag"] != "mixed-in" || cfg.Inbounds[0]["type"] != "mixed" {
+		t.Fatalf("unexpected inbounds: %v", cfg.Inbounds)
+	}
+	if cfg.Inbounds[0]["listen_port"] != float64(10810) {
+		t.Fatalf("unexpected proxy port: %v", cfg.Inbounds[0])
+	}
+}
+
+func TestRenderLiveConfigUsesKernelSlot(t *testing.T) {
+	v, err := ParseVLESS(testVLESS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := renderLiveConfig(v, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Endpoints []any            `json:"endpoints"`
+		Inbounds  []map[string]any `json:"inbounds"`
+		Outbounds []map[string]any `json:"outbounds"`
+		Route     map[string]any   `json:"route"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Endpoints) != 0 {
+		t.Fatalf("live telemetry must not start a userspace WARP endpoint: %s", raw)
+	}
+	if len(cfg.Inbounds) != 1 || cfg.Inbounds[0]["listen_port"] != float64(measurePort) {
+		t.Fatalf("unexpected live telemetry inbound: %v", cfg.Inbounds)
+	}
+	if cfg.Route["final"] != "vless-probe" {
+		t.Fatalf("unexpected live telemetry route: %v", cfg.Route)
+	}
+	mark := 0.0
+	for _, out := range cfg.Outbounds {
+		if out["type"] == "vless" {
+			mark, _ = out["routing_mark"].(float64)
+		}
+	}
+	if mark != routeMarkB {
+		t.Fatalf("live telemetry routing mark = %v, want %v", mark, routeMarkB)
+	}
+	if _, err := renderLiveConfig(v, "c"); err == nil {
+		t.Fatal("expected error for unknown slot")
 	}
 }

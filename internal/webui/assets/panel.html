@@ -48,13 +48,6 @@
             </div>
             <code id="proxyValue">127.0.0.1:10810</code>
           </div>
-          <div class="param-tile">
-            <div class="param-head">
-              <span class="param-label">DNS (UDP)</span>
-              <button class="copy-btn" type="button" id="copyDNS" data-copy="127.0.0.53:53" data-label="DNS">Копировать</button>
-            </div>
-            <code id="dnsValue">127.0.0.53:53</code>
-          </div>
         </div>
       </section>
     </section>
@@ -69,7 +62,7 @@
       <div class="card add-card">
         <form class="add-row" id="addForm" novalidate>
           <label for="linkInput" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap">VLESS-ссылка</label>
-          <input id="linkInput" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Вставьте VLESS-ссылку: vless://…">
+          <input id="linkInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Вставьте VLESS-ссылку: vless://…">
           <button class="btn btn-primary" type="submit">Добавить ссылку</button>
         </form>
         <p class="form-error" id="formError" hidden></p>

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"os/exec"
@@ -19,29 +20,32 @@ import (
 	"warp-transport/internal/store"
 )
 
-const clashAPI = "http://127.0.0.1:19090"
+const (
+	clashAPI    = "http://127.0.0.1:19090"
+	measurePort = 18083
+)
 
-func clashDelay(ctx context.Context, tag string) bool {
+func clashDelay(ctx context.Context, tag string) (int, bool) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, clashAPI+"/proxies/"+url.PathEscape(tag)+"/delay?timeout=5000&url=http%3A%2F%2Fcp.cloudflare.com%2Fgenerate_204", nil)
 	if err != nil {
-		return false
+		return 0, false
 	}
 	client := &http.Client{Timeout: 7 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return false
+		return 0, false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return false
+		return 0, false
 	}
 	var out struct {
 		Delay int `json:"delay"`
 	}
-	if json.NewDecoder(resp.Body).Decode(&out) != nil {
-		return false
+	if json.NewDecoder(resp.Body).Decode(&out) != nil || out.Delay <= 0 {
+		return 0, false
 	}
-	return out.Delay > 0
+	return out.Delay, true
 }
 
 func selectorSet(ctx context.Context, tag string) error {
@@ -99,13 +103,36 @@ func killProcess(cmd *exec.Cmd, done <-chan error) {
 	}
 }
 
+func speedMetrics(n int64, elapsed time.Duration) (float64, float64) {
+	seconds := elapsed.Seconds()
+	if seconds <= 0 {
+		seconds = 0.001
+	}
+	bytesPerSec := float64(n) / seconds
+	return bytesPerSec, float64(n) * 8 / 1000000 / seconds
+}
+
 func measureEndpoint(ctx context.Context, w *WarpFile, endpoint string, v *VLESS) model.ChannelResult {
-	res := model.ChannelResult{Endpoint: endpoint, Checked: time.Now().UTC().Format(time.RFC3339)}
 	cfg, err := renderRankConfig(w, endpoint, v)
 	if err != nil {
-		res.Error = "config"
-		return res
+		return model.ChannelResult{Endpoint: endpoint, Error: "config", Checked: time.Now().UTC().Format(time.RFC3339)}
 	}
+	return measureWithConfig(ctx, cfg, endpoint)
+}
+
+func measureLiveEndpoint(ctx context.Context, slot, endpoint string, v *VLESS) model.ChannelResult {
+	cfg, err := renderLiveConfig(v, slot)
+	if err != nil {
+		return model.ChannelResult{Endpoint: endpoint, Error: "config", Checked: time.Now().UTC().Format(time.RFC3339)}
+	}
+	return measureWithConfig(ctx, cfg, endpoint)
+}
+
+func measureWithConfig(ctx context.Context, cfg []byte, endpoint string) (res model.ChannelResult) {
+	res.Endpoint = endpoint
+	defer func() {
+		res.Checked = time.Now().UTC().Format(time.RFC3339)
+	}()
 	_ = os.MkdirAll(store.RunDir, 0700)
 	rankPath := filepath.Join(store.RunDir, "rank.json")
 	if err := os.WriteFile(rankPath, cfg, 0600); err != nil {
@@ -128,7 +155,7 @@ func measureEndpoint(ctx context.Context, w *WarpFile, endpoint string, v *VLESS
 			killProcess(cmd, done)
 		}
 	}()
-	if err := waitTCPPort(ctx, "127.0.0.1:18083", 10*time.Second, done); err != nil {
+	if err := waitTCPPort(ctx, fmt.Sprintf("127.0.0.1:%d", measurePort), 10*time.Second, done); err != nil {
 		if ctx.Err() != nil {
 			res.Error = "canceled"
 		} else {
@@ -136,61 +163,91 @@ func measureEndpoint(ctx context.Context, w *WarpFile, endpoint string, v *VLESS
 		}
 		return res
 	}
-	proxyURL, _ := url.Parse("socks5://127.0.0.1:18083")
+	proxyURL, _ := url.Parse(fmt.Sprintf("socks5://127.0.0.1:%d", measurePort))
 	transport := &http.Transport{
 		Proxy:               http.ProxyURL(proxyURL),
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
 		TLSHandshakeTimeout: 3 * time.Second,
-		DisableKeepAlives:   true,
+		DisableKeepAlives:   false,
+		ForceAttemptHTTP2:   false,
 	}
 	client := &http.Client{Transport: transport}
 	defer transport.CloseIdleConnections()
 
-	// Latency: small trace request through the temporary WARP probe.
-	latOK := false
-	for attempt := 0; attempt < 2; attempt++ {
-		reqCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		req, _ := http.NewRequestWithContext(reqCtx, http.MethodGet, "https://1.1.1.1/cdn-cgi/trace", nil)
-		start := time.Now()
-		resp, err := client.Do(req)
-		if err == nil {
-			_, _ = io.Copy(io.Discard, resp.Body)
-			resp.Body.Close()
-			if resp.StatusCode == 200 {
-				res.LatencyMS = int(time.Since(start).Milliseconds())
-				latOK = true
-				cancel()
-				break
-			}
-		}
-		cancel()
-		select {
-		case <-ctx.Done():
-			res.Error = "canceled"
-			return res
-		case <-time.After(500 * time.Millisecond):
-		}
+	warmCtx, warmCancel := context.WithTimeout(ctx, 6*time.Second)
+	warmURL := fmt.Sprintf("https://speed.cloudflare.com/__down?bytes=%d", model.SpeedWarmupBytes)
+	warmReq, err := http.NewRequestWithContext(warmCtx, http.MethodGet, warmURL, nil)
+	if err != nil {
+		warmCancel()
+		res.Error = "request"
+		return res
 	}
-	if !latOK {
+	var wroteAt, firstByteAt time.Time
+	warmReq = warmReq.WithContext(httptrace.WithClientTrace(warmCtx, &httptrace.ClientTrace{
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil && wroteAt.IsZero() {
+				wroteAt = time.Now()
+			}
+		},
+		GotFirstResponseByte: func() {
+			if firstByteAt.IsZero() {
+				firstByteAt = time.Now()
+			}
+		},
+	}))
+	warmResp, err := client.Do(warmReq)
+	if err != nil {
+		warmCancel()
+		if ctx.Err() != nil {
+			res.Error = "canceled"
+		} else {
+			res.Error = "timeout"
+		}
+		return res
+	}
+	if warmResp.StatusCode != http.StatusOK {
+		warmResp.Body.Close()
+		warmCancel()
 		res.Error = "timeout"
 		return res
 	}
-
-	// Warm-up, then steady-state 8 MiB download measured in Mbps.
-	warmCtx, warmCancel := context.WithTimeout(ctx, 8*time.Second)
-	warmReq, _ := http.NewRequestWithContext(warmCtx, http.MethodGet, "https://speed.cloudflare.com/__down?bytes=262144", nil)
-	if warmResp, err := client.Do(warmReq); err == nil {
-		_, _ = io.Copy(io.Discard, warmResp.Body)
-		warmResp.Body.Close()
+	if !wroteAt.IsZero() && !firstByteAt.IsZero() && firstByteAt.After(wroteAt) {
+		res.LatencyMS = int(firstByteAt.Sub(wroteAt).Milliseconds())
+		if res.LatencyMS < 1 {
+			res.LatencyMS = 1
+		}
 	}
+	nWarm, warmCopyErr := io.Copy(io.Discard, warmResp.Body)
+	warmResp.Body.Close()
 	warmCancel()
+	if warmCopyErr != nil || nWarm < int64(model.SpeedWarmupBytes) {
+		if ctx.Err() != nil {
+			res.Error = "canceled"
+		} else {
+			res.Error = "warmup"
+		}
+		return res
+	}
 
-	speedCtx, speedCancel := context.WithTimeout(ctx, 25*time.Second)
-	defer speedCancel()
-	speedReq, _ := http.NewRequestWithContext(speedCtx, http.MethodGet, "https://speed.cloudflare.com/__down?bytes=8388608", nil)
-	start := time.Now()
+	speedCtx, speedCancel := context.WithTimeout(ctx, 15*time.Second)
+	speedURL := fmt.Sprintf("https://speed.cloudflare.com/__down?bytes=%d", model.SpeedTestBytes)
+	speedReq, err := http.NewRequestWithContext(speedCtx, http.MethodGet, speedURL, nil)
+	if err != nil {
+		speedCancel()
+		res.Error = "request"
+		return res
+	}
+	var speedFirstByte time.Time
+	speedReq = speedReq.WithContext(httptrace.WithClientTrace(speedCtx, &httptrace.ClientTrace{
+		GotFirstResponseByte: func() {
+			if speedFirstByte.IsZero() {
+				speedFirstByte = time.Now()
+			}
+		},
+	}))
 	speedResp, err := client.Do(speedReq)
 	if err != nil {
+		speedCancel()
 		if ctx.Err() != nil {
 			res.Error = "canceled"
 		} else {
@@ -198,23 +255,34 @@ func measureEndpoint(ctx context.Context, w *WarpFile, endpoint string, v *VLESS
 		}
 		return res
 	}
+	if speedResp.StatusCode != http.StatusOK {
+		speedResp.Body.Close()
+		speedCancel()
+		res.Error = "speed-status"
+		return res
+	}
 	n, copyErr := io.Copy(io.Discard, speedResp.Body)
+	bodyDone := time.Now()
 	speedResp.Body.Close()
-	elapsed := time.Since(start).Seconds()
-	if speedResp.StatusCode != 200 || copyErr != nil || n < 4000000 {
-		if copyErr != nil && ctx.Err() != nil {
+	speedCancel()
+	if speedFirstByte.IsZero() {
+		speedFirstByte = bodyDone
+	}
+	elapsed := bodyDone.Sub(speedFirstByte)
+	if copyErr != nil {
+		if ctx.Err() != nil {
 			res.Error = "canceled"
 		} else {
-			res.Error = "speed-short"
+			res.Error = "speed-read"
 		}
 		return res
 	}
-	if elapsed <= 0 {
-		elapsed = 0.001
+	if n < int64(model.SpeedTestBytes) {
+		res.Error = "speed-short"
+		return res
 	}
 	res.OK = true
-	res.SpeedBytes = float64(n) / elapsed
-	res.SpeedMbps = float64(n) * 8 / 1000000 / elapsed
+	res.SpeedBytes, res.SpeedMbps = speedMetrics(n, elapsed)
 	stopped = true
 	killProcess(cmd, done)
 	return res

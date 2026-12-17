@@ -74,9 +74,6 @@ type ConnectionInfo struct {
 	ProxyType    string `json:"proxy_type"`
 	ProxyURL     string `json:"proxy_url"`
 	ProxyAddress string `json:"proxy_address"`
-	DNSType      string `json:"dns_type"`
-	DNSAddress   string `json:"dns_address"`
-	DNSPort      int    `json:"dns_port"`
 	Raw          string `json:"raw"`
 }
 
@@ -92,6 +89,11 @@ type childProc struct {
 	cmd  *exec.Cmd
 	done chan struct{}
 	err  error
+}
+
+type vlessProbe struct {
+	OK      bool
+	DelayMS int
 }
 
 type Daemon struct {
@@ -214,10 +216,10 @@ func (d *Daemon) versionString() string {
 func (d *Daemon) connectionLocked() ConnectionInfo {
 	s := d.settings
 	proxy := fmt.Sprintf("socks5://127.0.0.1:%d", s.ProxyPort)
-	raw := fmt.Sprintf("PROXY_TYPE=socks5\nPROXY_URL=%s\nDNS_TYPE=udp\nDNS_ADDRESS=%s\nDNS_PORT=%d", proxy, s.DNSListen, s.DNSPort)
+	raw := fmt.Sprintf("PROXY_TYPE=socks5\nPROXY_URL=%s", proxy)
 	return ConnectionInfo{
 		ProxyType: "socks5", ProxyURL: proxy, ProxyAddress: proxy,
-		DNSType: "udp", DNSAddress: s.DNSListen, DNSPort: s.DNSPort, Raw: raw,
+		Raw: raw,
 	}
 }
 
@@ -737,14 +739,14 @@ func (d *Daemon) reconcile(ctx context.Context) {
 	d.opMu.Unlock()
 }
 
-func (d *Daemon) probeAll(ctx context.Context, ids []string) map[string]map[string]bool {
+func (d *Daemon) probeAll(ctx context.Context, ids []string) map[string]map[string]vlessProbe {
 	ready := map[string]bool{
 		"a": d.kernel.SlotReady("a"),
 		"b": d.kernel.SlotReady("b"),
 	}
 	type result struct {
 		slot, id string
-		ok       bool
+		probe    vlessProbe
 	}
 	ch := make(chan result, len(ids)*2)
 	sem := make(chan struct{}, 8)
@@ -754,19 +756,20 @@ func (d *Daemon) probeAll(ctx context.Context, ids []string) map[string]map[stri
 				sem <- struct{}{}
 				defer func() { <-sem }()
 				if !ready[slot] {
-					ch <- result{slot: slot, id: id, ok: false}
+					ch <- result{slot: slot, id: id}
 					return
 				}
 				tag := outboundTag(id, slot)
-				ch <- result{slot: slot, id: id, ok: clashDelay(ctx, tag)}
+				delay, ok := clashDelay(ctx, tag)
+				ch <- result{slot: slot, id: id, probe: vlessProbe{OK: ok, DelayMS: delay}}
 			}(id, slot)
 		}
 	}
-	out := map[string]map[string]bool{"a": {}, "b": {}}
+	out := map[string]map[string]vlessProbe{"a": {}, "b": {}}
 	for range ids {
 		for range []string{"a", "b"} {
 			r := <-ch
-			out[r.slot][r.id] = r.ok
+			out[r.slot][r.id] = r.probe
 		}
 	}
 	return out
@@ -788,7 +791,7 @@ func (d *Daemon) failThreshold() int {
 	return d.settings.FailThreshold
 }
 
-func (d *Daemon) pickActiveLocked(slot string, entries []model.VLESSEntry, results map[string]map[string]bool) (string, string, bool) {
+func (d *Daemon) pickActiveLocked(slot string, entries []model.VLESSEntry, results map[string]map[string]vlessProbe) (string, string, bool) {
 	threshold := d.failThreshold()
 	first := d.firstWorkingID(slot, entries)
 	current := d.activeID != "" && d.activeTag == outboundTag(d.activeID, slot)
@@ -800,7 +803,7 @@ func (d *Daemon) pickActiveLocked(slot string, entries []model.VLESSEntry, resul
 		}
 		return first, outboundTag(first, slot), true
 	}
-	if results[slot][d.activeID] {
+	if results[slot][d.activeID].OK {
 		d.activeFails = 0
 		if first == d.activeID {
 			d.recoverCount = 0
@@ -830,20 +833,96 @@ func (d *Daemon) pickActiveLocked(slot string, entries []model.VLESSEntry, resul
 	return first, outboundTag(first, slot), true
 }
 
-func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[string]bool, ids []string) {
+func (d *Daemon) slotProbeLocked(results map[string]map[string]vlessProbe, slot string) (bool, int) {
+	if slot == "" {
+		return false, 0
+	}
+	if slot == d.state.Primary && d.activeID != "" {
+		if r, ok := results[slot][d.activeID]; ok && r.OK {
+			return true, r.DelayMS
+		}
+	}
+	for _, e := range d.state.Vless {
+		if r, ok := results[slot][e.ID]; ok && r.OK {
+			return true, r.DelayMS
+		}
+	}
+	return false, 0
+}
+
+func (d *Daemon) updateChannelLatencyLocked(slot string, delayMS int) {
+	if slot == "" || delayMS <= 0 {
+		return
+	}
+	ep := d.state.Slots[slot].Endpoint
+	if ep == "" {
+		return
+	}
+	r := d.channels[ep]
+	r.Endpoint = ep
+	r.OK = true
+	r.LatencyMS = delayMS
+	r.Checked = d.probeAt
+	r.Error = ""
+	d.channels[ep] = r
+}
+
+func formatAvailabilityLine(at time.Time, role, slot string, ok bool, delayMS int) string {
+	okValue := 0
+	if ok {
+		okValue = 1
+	}
+	if delayMS < 0 {
+		delayMS = 0
+	}
+	return fmt.Sprintf("%s role=%s slot=%s ok=%d delay_ms=%d\n", at.UTC().Format(time.RFC3339), role, slot, okValue, delayMS)
+}
+
+func (d *Daemon) logAvailability(role, slot string, ok bool, delayMS int) {
+	w := logutil.Availability()
+	if w == nil {
+		return
+	}
+	if _, err := w.Write([]byte(formatAvailabilityLine(time.Now(), role, slot, ok, delayMS))); err != nil {
+		log.Printf("availability log: %v", err)
+	}
+}
+
+func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[string]vlessProbe, ids []string) {
 	if !d.enabled {
 		return
 	}
-	d.probes = results
+	d.probes = map[string]map[string]bool{"a": {}, "b": {}}
+	for _, slot := range []string{"a", "b"} {
+		for _, id := range ids {
+			d.probes[slot][id] = results[slot][id].OK
+		}
+	}
 	d.probeAt = time.Now().UTC().Format(time.RFC3339)
 	d.checked = d.probeAt
 	d.slotOK = map[string]bool{"a": false, "b": false}
 	for _, slot := range []string{"a", "b"} {
 		for _, id := range ids {
-			if results[slot][id] {
+			if results[slot][id].OK {
 				d.slotOK[slot] = true
 				break
 			}
+		}
+	}
+	for _, role := range []struct {
+		name string
+		slot string
+	}{
+		{"primary", d.state.Primary},
+		{"reserve", d.state.Reserve},
+	} {
+		if role.slot == "" {
+			continue
+		}
+		ok, delay := d.slotProbeLocked(results, role.slot)
+		d.logAvailability(role.name, role.slot, ok, delay)
+		if ok && delay > 0 {
+			d.updateChannelLatencyLocked(role.slot, delay)
 		}
 	}
 	threshold := d.failThreshold()
@@ -1314,6 +1393,8 @@ func (d *Daemon) runSearch(ctx context.Context, gen int, targetSlot, reason stri
 	d.search.Candidate = candidate
 	d.search.Done = len(endpoints)
 	d.search.Total = len(endpoints)
+	delete(d.channels, candidate)
+	delete(d.telemetryTried, candidate)
 	log.Printf("search complete: %s assigned to slot %s", candidate, slot)
 	d.publishLocked()
 	d.signalWake()
@@ -1329,31 +1410,35 @@ func (d *Daemon) saveChannelsLocked() {
 	}
 }
 
+func (d *Daemon) vlessURLForSlotLocked(slot string) string {
+	if slot == "" || len(d.state.Vless) == 0 {
+		return ""
+	}
+	if slot == d.state.Primary && d.activeID != "" {
+		for _, e := range d.state.Vless {
+			if e.ID == d.activeID {
+				return e.URL
+			}
+		}
+	}
+	for _, e := range d.state.Vless {
+		if d.probes[slot] != nil && d.probes[slot][e.ID] {
+			return e.URL
+		}
+	}
+	return d.state.Vless[0].URL
+}
+
 func (d *Daemon) maybeStartTelemetryLocked() {
 	if !d.enabled || d.telemetryInFlight || (d.search != nil && d.search.Searching) {
 		return
 	}
-	rawURL := ""
-	if d.activeID != "" {
-		for _, e := range d.state.Vless {
-			if e.ID == d.activeID {
-				rawURL = e.URL
-				break
-			}
-		}
-	}
-	if rawURL == "" && len(d.state.Vless) > 0 {
-		rawURL = d.state.Vless[0].URL
-	}
-	if rawURL == "" {
-		return
-	}
-	var target string
-	for _, slot := range []string{d.state.Primary, d.state.Reserve} {
-		if slot == "" {
+	var slot, endpoint, rawURL string
+	for _, candidate := range []string{d.state.Primary, d.state.Reserve} {
+		if candidate == "" {
 			continue
 		}
-		ep := d.state.Slots[slot].Endpoint
+		ep := d.state.Slots[candidate].Endpoint
 		if ep == "" {
 			continue
 		}
@@ -1363,21 +1448,24 @@ func (d *Daemon) maybeStartTelemetryLocked() {
 		if t := d.telemetryTried[ep]; !t.IsZero() && time.Since(t) < 60*time.Second {
 			continue
 		}
-		target = ep
+		url := d.vlessURLForSlotLocked(candidate)
+		if url == "" {
+			continue
+		}
+		slot, endpoint, rawURL = candidate, ep, url
 		break
 	}
-	if target == "" {
+	if endpoint == "" {
 		return
 	}
 	d.telemetryInFlight = true
-	d.telemetryTried[target] = time.Now()
-	warp := d.warp
+	d.telemetryTried[endpoint] = time.Now()
 	ctx, cancel := context.WithCancel(d.ctx)
 	d.telemetryCancel = cancel
-	go d.runTelemetry(ctx, target, rawURL, warp)
+	go d.runTelemetry(ctx, slot, endpoint, rawURL)
 }
 
-func (d *Daemon) runTelemetry(ctx context.Context, endpoint, rawURL string, warp *WarpFile) {
+func (d *Daemon) runTelemetry(ctx context.Context, slot, endpoint, rawURL string) {
 	defer func() {
 		d.mu.Lock()
 		d.telemetryInFlight = false
@@ -1394,14 +1482,14 @@ func (d *Daemon) runTelemetry(ctx context.Context, endpoint, rawURL string, warp
 	if ctx.Err() != nil {
 		return
 	}
-	res := measureEndpoint(ctx, warp, endpoint, v)
+	res := measureLiveEndpoint(ctx, slot, endpoint, v)
 	if !res.OK {
-		log.Printf("telemetry %s: error=%s", endpoint, res.Error)
+		log.Printf("telemetry slot=%s %s: error=%s", slot, endpoint, res.Error)
 		return
 	}
-	log.Printf("telemetry %s: %.2f Mbps, %d ms", endpoint, res.SpeedMbps, res.LatencyMS)
+	log.Printf("telemetry slot=%s %s: %.2f Mbps, %d ms", slot, endpoint, res.SpeedMbps, res.LatencyMS)
 	d.mu.Lock()
-	if d.enabled {
+	if d.enabled && d.state.Slots[slot].Endpoint == endpoint {
 		d.channels[endpoint] = res
 		d.saveChannelsLocked()
 		d.publishLocked()
