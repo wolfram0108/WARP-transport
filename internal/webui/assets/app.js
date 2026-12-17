@@ -6,8 +6,10 @@ function boot(root, host) {
   const $ = sel => root.querySelector(sel);
   const channelGrid = $('#channelGrid');
   const vlessList = $('#vlessList');
-  const overall = $('#overall');
-  const overallText = $('#overallText');
+  const powerButton = $('#powerButton');
+  const powerLabel = $('#powerLabel');
+  const powerHover = $('#powerHover');
+  const autostartToggle = $('#autostartToggle');
   const toastEl = $('#toast');
   const dialog = $('#confirmDialog');
   const dialogTitle = $('#dialogTitle');
@@ -22,6 +24,8 @@ function boot(root, host) {
   let toastTimer = null;
   let offline = false;
   let busy = false;
+  let powerPending = null;
+  let autostartPending = false;
   let eventSource = null;
   let lastSearchError = '';
   let lastWarpHtml = '';
@@ -102,28 +106,41 @@ function boot(root, host) {
     if (dialog.open) dialog.close();
   }
 
-  function renderOverall(state) {
-    const t = state.transport || {};
-    let cls = 'starting';
-    let text = t.message || 'Подключение…';
+  function renderPower(state) {
+    const t = (state && state.transport) || {};
+    let mode = 'running';
+    let label = 'запущено';
+    let hover = 'остановить?';
     if (offline) {
-      cls = 'down';
-      text = 'Связь с панелью потеряна';
-    } else if (t.state === 'up') {
-      cls = '';
-      text = 'Транспорт работает';
-    } else if (t.state === 'degraded') {
-      cls = 'degraded';
-      text = t.message || 'Транспорт работает с перебоями';
-    } else if (t.state === 'down') {
-      cls = 'down';
-      text = t.message || 'Транспорт недоступен';
+      mode = 'offline';
+      label = 'нет связи';
+      hover = '';
+    } else if (powerPending === 'stop') {
+      mode = 'stopping';
+      label = 'остановка';
+      hover = '';
+    } else if (powerPending === 'start') {
+      mode = 'starting';
+      label = 'запуск';
+      hover = '';
+    } else if (t.enabled === false || t.state === 'stopped') {
+      mode = 'stopped';
+      label = 'остановлено';
+      hover = 'запустить?';
     } else if (t.state === 'starting') {
-      cls = 'starting';
-      text = t.message || 'Запуск транспорта';
+      mode = 'starting';
+      label = 'запуск';
+      hover = '';
     }
-    overall.className = 'overall' + (cls ? ' ' + cls : '');
-    overallText.textContent = text;
+    powerButton.className = 'power-btn ' + mode;
+    powerButton.disabled = mode === 'offline' || mode === 'starting' || mode === 'stopping';
+    powerLabel.textContent = label;
+    powerHover.textContent = hover;
+    powerButton.title = t.message || '';
+    if (autostartToggle) {
+      autostartToggle.checked = !!t.autostart;
+      autostartToggle.disabled = offline || autostartPending;
+    }
   }
 
   function channelCard(kind, ch, state) {
@@ -136,14 +153,18 @@ function boot(root, host) {
     if (working) {
       status = isPrimary ? 'Работает' : 'Готов';
       statusClass = isPrimary ? 'badge-ok' : 'badge-reserve';
+    } else if (ch.state === 'stopped') {
+      status = 'Остановлен';
+      statusClass = 'badge-reserve';
     } else if (ch.state === 'down') {
       status = 'Не отвечает';
       statusClass = 'badge-down';
     }
     const searching = !!(state.warp && state.warp.searching);
-    const canSwitch = isPrimary && state.warp && state.warp.reserve && state.warp.reserve.state === 'ready' && !searching;
-    const canDeletePrimary = isPrimary && !searching && state.warp && state.warp.reserve;
-    const disabled = searching ? ' disabled' : '';
+    const inactive = !!(state.transport && state.transport.enabled === false);
+    const canSwitch = isPrimary && !inactive && state.warp && state.warp.reserve && state.warp.reserve.state === 'ready' && !searching;
+    const canDeletePrimary = isPrimary && !inactive && !searching && state.warp && state.warp.reserve;
+    const disabled = (searching || inactive) ? ' disabled' : '';
     return `
       <article class="card channel ${isPrimary ? 'channel-primary' : 'channel-reserve'}${ch.state === 'down' ? ' channel-down' : ''}">
         <div class="channel-top">
@@ -235,12 +256,16 @@ function boot(root, host) {
       html = '<li class="empty-state"><strong>Ссылок пока нет</strong>Добавьте VLESS-ссылку, чтобы поднять тоннель до VDS.</li>';
     } else {
       const transportDown = state.transport && state.transport.state === 'down';
+      const transportStopped = state.transport && (state.transport.enabled === false || state.transport.state === 'stopped');
       html = items.map((item, i) => {
         const primary = !!item.primary;
         const active = !!item.active;
         let status = 'Ожидает';
         let statusClass = 'state-wait';
-        if (active) {
+        if (transportStopped) {
+          status = 'Остановлена';
+          statusClass = 'state-wait';
+        } else if (active) {
           status = 'Активна';
           statusClass = 'state-active';
         } else if (primary && transportDown) {
@@ -288,20 +313,14 @@ function boot(root, host) {
 
   function render(state) {
     current = state;
-    renderOverall(state);
+    renderPower(state);
     renderWarp(state);
     renderVless(state);
     renderConnection(state);
   }
 
   function renderOffline() {
-    if (!current) {
-      overall.className = 'overall down';
-      overallText.textContent = 'Связь с панелью потеряна';
-      return;
-    }
-    const copy = Object.assign({}, current, { transport: Object.assign({}, current.transport, { state: 'down', message: 'Связь с панелью потеряна' }) });
-    renderOverall(copy);
+    renderPower(current);
   }
 
   function handleWarpAction(action) {
@@ -336,6 +355,48 @@ function boot(root, host) {
       });
     }
   }
+
+  powerButton.addEventListener('click', async () => {
+    if (!current || offline || powerPending) return;
+    const t = current.transport || {};
+    const running = t.enabled !== false && t.state !== 'stopped';
+    const action = running ? 'stop' : 'start';
+    powerPending = action;
+    renderPower(current);
+    try {
+      await request('/transport/' + action, { method: 'POST' });
+      powerPending = null;
+      try {
+        render(await request('/state'));
+      } catch (e) {
+        renderPower(current);
+      }
+    } catch (e) {
+      powerPending = null;
+      showToast(e.message || String(e));
+      renderPower(current);
+    }
+  });
+
+  autostartToggle.addEventListener('change', async () => {
+    if (!current || autostartPending) return;
+    if (!current.transport) current.transport = {};
+    const wanted = autostartToggle.checked;
+    const previous = !!current.transport.autostart;
+    current.transport.autostart = wanted;
+    autostartPending = true;
+    renderPower(current);
+    try {
+      await request('/transport/autostart', { method: 'POST', body: { enabled: wanted } });
+      showToast(wanted ? 'Автозапуск включён' : 'Автозапуск выключен');
+    } catch (e) {
+      current.transport.autostart = previous;
+      showToast(e.message || String(e));
+    } finally {
+      autostartPending = false;
+      renderPower(current);
+    }
+  });
 
   channelGrid.addEventListener('click', event => {
     const btn = event.target.closest('[data-action]');

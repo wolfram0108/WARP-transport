@@ -27,9 +27,11 @@ import (
 const DefaultPort = 8090
 
 type TransportInfo struct {
-	State   string `json:"state"`
-	Checked string `json:"checked"`
-	Message string `json:"message,omitempty"`
+	State     string `json:"state"`
+	Checked   string `json:"checked"`
+	Message   string `json:"message,omitempty"`
+	Enabled   bool   `json:"enabled"`
+	Autostart bool   `json:"autostart"`
 }
 
 type ChannelInfo struct {
@@ -103,6 +105,8 @@ type Daemon struct {
 	warp      *WarpFile
 	endpoints []string
 	channels  map[string]model.ChannelResult
+	enabled   bool
+	autostart bool
 
 	probes       map[string]map[string]bool
 	probeAt      string
@@ -132,6 +136,7 @@ type Daemon struct {
 	searchRetryAfter  time.Time
 	telemetryInFlight bool
 	telemetryTried    map[string]time.Time
+	telemetryCancel   context.CancelFunc
 
 	subs          map[chan []byte]struct{}
 	wake          chan struct{}
@@ -178,6 +183,7 @@ func New(appVersion string) (*Daemon, error) {
 		probes: map[string]map[string]bool{}, slotOK: map[string]bool{},
 		telemetryTried: map[string]time.Time{},
 		health:         "starting", healthMsg: "Запуск транспорта",
+		enabled: true, autostart: autostartEnabled(),
 		ifaceUp: map[string]bool{}, ifaceEndpoint: map[string]string{},
 		kernel: NewKernel(warp), subs: map[chan []byte]struct{}{},
 		wake: make(chan struct{}, 1), ctx: ctx, cancel: cancel,
@@ -219,6 +225,10 @@ func (d *Daemon) channelInfoLocked(slot string) *ChannelInfo {
 		return nil
 	}
 	ci := &ChannelInfo{Slot: slot, Endpoint: ep, State: "starting"}
+	if !d.enabled {
+		ci.State = "stopped"
+		return ci
+	}
 	if d.probeAt != "" {
 		if d.slotOK[slot] {
 			if slot == d.state.Primary {
@@ -246,8 +256,11 @@ func (d *Daemon) channelInfoLocked(slot string) *ChannelInfo {
 
 func (d *Daemon) snapshotLocked() Snapshot {
 	s := Snapshot{
-		Version:   d.versionString(),
-		Transport: TransportInfo{State: d.health, Checked: d.checked, Message: d.healthMsg},
+		Version: d.versionString(),
+		Transport: TransportInfo{
+			State: d.health, Checked: d.checked, Message: d.healthMsg,
+			Enabled: d.enabled, Autostart: d.autostart,
+		},
 		Warp: WarpInfo{
 			Primary: d.channelInfoLocked(d.state.Primary),
 			Reserve: d.channelInfoLocked(d.state.Reserve),
@@ -376,7 +389,12 @@ func (d *Daemon) Run(ctx context.Context) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
-		d.reconcile(ctx)
+		d.mu.Lock()
+		enabled := d.enabled
+		d.mu.Unlock()
+		if enabled {
+			d.reconcile(ctx)
+		}
 		select {
 		case <-ctx.Done():
 			d.shutdown()
@@ -396,12 +414,114 @@ func (d *Daemon) shutdown() {
 	if d.search != nil {
 		d.search.Searching = false
 	}
+	if d.telemetryCancel != nil {
+		d.telemetryCancel()
+		d.telemetryCancel = nil
+	}
 	d.mu.Unlock()
 	d.opMu.Lock()
 	d.stopSingBoxLocked()
 	d.kernel.TeardownAll()
 	d.opMu.Unlock()
 	_ = os.Remove(filepath.Join(store.RunDir, "health"))
+}
+
+func autostartEnabled() bool {
+	path := "/etc/init.d/warp-transport"
+	if _, err := os.Stat(path); err != nil {
+		return true
+	}
+	cmd := exec.Command(path, "enabled")
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	return cmd.Run() == nil
+}
+
+func (d *Daemon) SetAutostart(enabled bool) error {
+	path := "/etc/init.d/warp-transport"
+	if _, err := os.Stat(path); err != nil {
+		return fmt.Errorf("не найден /etc/init.d/warp-transport")
+	}
+	action := "disable"
+	if enabled {
+		action = "enable"
+	}
+	out, err := exec.Command(path, action).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("не удалось изменить автозапуск: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	d.mu.Lock()
+	d.autostart = enabled
+	d.publishLocked()
+	d.mu.Unlock()
+	return nil
+}
+
+func (d *Daemon) StopTransport() error {
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
+	d.mu.Lock()
+	if !d.enabled {
+		d.mu.Unlock()
+		return nil
+	}
+	d.enabled = false
+	d.stateVersion++
+	d.searchGen++
+	if d.searchCancel != nil {
+		d.searchCancel()
+		d.searchCancel = nil
+	}
+	d.search = nil
+	d.searchRetryAfter = time.Time{}
+	if d.telemetryCancel != nil {
+		d.telemetryCancel()
+		d.telemetryCancel = nil
+	}
+	d.mu.Unlock()
+
+	d.stopSingBoxLocked()
+	d.kernel.TeardownAll()
+
+	d.mu.Lock()
+	d.ifaceUp = map[string]bool{}
+	d.ifaceEndpoint = map[string]string{}
+	d.activeID = ""
+	d.activeTag = ""
+	d.probes = map[string]map[string]bool{}
+	d.slotOK = map[string]bool{"a": false, "b": false}
+	d.primaryFails = 0
+	d.activeFails = 0
+	d.recoverCount = 0
+	d.reserveFail = 0
+	d.health = "stopped"
+	d.healthMsg = ""
+	d.checked = time.Now().UTC().Format(time.RFC3339)
+	d.writeHealthLocked()
+	d.publishLocked()
+	d.mu.Unlock()
+	return nil
+}
+
+func (d *Daemon) StartTransport() error {
+	d.opMu.Lock()
+	d.mu.Lock()
+	if d.enabled {
+		d.mu.Unlock()
+		d.opMu.Unlock()
+		return nil
+	}
+	d.enabled = true
+	d.health = "starting"
+	d.healthMsg = "Запуск транспорта"
+	d.primaryFails = 0
+	d.activeFails = 0
+	d.recoverCount = 0
+	d.reserveFail = 0
+	d.mu.Unlock()
+	d.opMu.Unlock()
+	d.signalWake()
+	return nil
 }
 
 func (d *Daemon) stopSingBoxLocked() {
@@ -466,6 +586,11 @@ func (d *Daemon) reconcile(ctx context.Context) {
 	}
 	d.opMu.Lock()
 	d.mu.Lock()
+	if !d.enabled {
+		d.mu.Unlock()
+		d.opMu.Unlock()
+		return
+	}
 	if d.sb != nil {
 		select {
 		case <-d.sb.done:
@@ -519,7 +644,6 @@ func (d *Daemon) reconcile(ctx context.Context) {
 	d.mu.Lock()
 	stCopy := cloneState(d.state)
 	stateVer := d.stateVersion
-	searching := d.search != nil && d.search.Searching
 	var ids []string
 	for _, e := range d.state.Vless {
 		ids = append(ids, e.ID)
@@ -572,12 +696,11 @@ func (d *Daemon) reconcile(ctx context.Context) {
 		(d.search == nil || !d.search.Searching) &&
 		(d.searchRetryAfter.IsZero() || time.Now().After(d.searchRetryAfter)) {
 		d.startSearchLocked(otherSlot(d.state.Primary), "Свободен резервный слот — запускаем автопоиск нового WARP-канала.")
-		searching = true
 	}
 	d.mu.Unlock()
 	d.opMu.Unlock()
 
-	if len(ids) == 0 || searching {
+	if len(ids) == 0 {
 		return
 	}
 	results := d.probeAll(ctx, ids)
@@ -586,7 +709,7 @@ func (d *Daemon) reconcile(ctx context.Context) {
 	}
 	d.opMu.Lock()
 	d.mu.Lock()
-	if d.stateVersion == stateVer {
+	if d.enabled && d.stateVersion == stateVer {
 		d.applyProbesLocked(ctx, results, ids)
 	}
 	d.mu.Unlock()
@@ -679,6 +802,9 @@ func (d *Daemon) pickActiveLocked(slot string, entries []model.VLESSEntry, resul
 }
 
 func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[string]bool, ids []string) {
+	if !d.enabled {
+		return
+	}
 	d.probes = results
 	d.probeAt = time.Now().UTC().Format(time.RFC3339)
 	d.checked = d.probeAt
@@ -1162,7 +1288,7 @@ func (d *Daemon) saveChannelsLocked() {
 }
 
 func (d *Daemon) maybeStartTelemetryLocked() {
-	if d.telemetryInFlight || (d.search != nil && d.search.Searching) {
+	if !d.enabled || d.telemetryInFlight || (d.search != nil && d.search.Searching) {
 		return
 	}
 	rawURL := ""
@@ -1204,13 +1330,16 @@ func (d *Daemon) maybeStartTelemetryLocked() {
 	d.telemetryInFlight = true
 	d.telemetryTried[target] = time.Now()
 	warp := d.warp
-	go d.runTelemetry(target, rawURL, warp)
+	ctx, cancel := context.WithCancel(d.ctx)
+	d.telemetryCancel = cancel
+	go d.runTelemetry(ctx, target, rawURL, warp)
 }
 
-func (d *Daemon) runTelemetry(endpoint, rawURL string, warp *WarpFile) {
+func (d *Daemon) runTelemetry(ctx context.Context, endpoint, rawURL string, warp *WarpFile) {
 	defer func() {
 		d.mu.Lock()
 		d.telemetryInFlight = false
+		d.telemetryCancel = nil
 		d.mu.Unlock()
 		d.signalWake()
 	}()
@@ -1220,19 +1349,21 @@ func (d *Daemon) runTelemetry(endpoint, rawURL string, warp *WarpFile) {
 	}
 	d.searchMu.Lock()
 	defer d.searchMu.Unlock()
-	if d.ctx.Err() != nil {
+	if ctx.Err() != nil {
 		return
 	}
-	res := measureEndpoint(d.ctx, warp, endpoint, v)
+	res := measureEndpoint(ctx, warp, endpoint, v)
 	if !res.OK {
 		log.Printf("telemetry %s: error=%s", endpoint, res.Error)
 		return
 	}
 	log.Printf("telemetry %s: %.2f Mbps, %d ms", endpoint, res.SpeedMbps, res.LatencyMS)
 	d.mu.Lock()
-	d.channels[endpoint] = res
-	d.saveChannelsLocked()
-	d.publishLocked()
+	if d.enabled {
+		d.channels[endpoint] = res
+		d.saveChannelsLocked()
+		d.publishLocked()
+	}
 	d.mu.Unlock()
 }
 

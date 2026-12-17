@@ -29,6 +29,9 @@ func (s *Server) routes() {
 		writeJSON(w, http.StatusOK, s.d.Snapshot())
 	})
 	s.mux.HandleFunc("GET /api/v1/events", s.events)
+	s.mux.HandleFunc("POST /api/v1/transport/start", s.action(s.d.StartTransport))
+	s.mux.HandleFunc("POST /api/v1/transport/stop", s.action(s.d.StopTransport))
+	s.mux.HandleFunc("POST /api/v1/transport/autostart", s.setAutostart)
 	s.mux.HandleFunc("POST /api/v1/warp/switch-reserve", s.action(s.d.SwitchToReserve))
 	s.mux.HandleFunc("POST /api/v1/warp/replace-reserve", s.action(s.d.ReplaceReserve))
 	s.mux.HandleFunc("DELETE /api/v1/warp/primary", s.action(s.d.DeletePrimary))
@@ -70,6 +73,21 @@ func (s *Server) addVless(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.d.AddVless(req.URL); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) setAutostart(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("не удалось разобрать запрос"))
+		return
+	}
+	if err := s.d.SetAutostart(req.Enabled); err != nil {
+		writeErr(w, http.StatusConflict, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
