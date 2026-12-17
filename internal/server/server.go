@@ -1,0 +1,184 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"warp-transport/internal/engine"
+)
+
+type Server struct {
+	d   *engine.Daemon
+	ui  http.Handler
+	mux *http.ServeMux
+}
+
+func New(d *engine.Daemon, ui http.Handler) http.Handler {
+	s := &Server{d: d, ui: ui, mux: http.NewServeMux()}
+	s.routes()
+	return withCORS(s.mux)
+}
+
+func (s *Server) routes() {
+	s.mux.HandleFunc("GET /api/v1/state", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, s.d.Snapshot())
+	})
+	s.mux.HandleFunc("GET /api/v1/events", s.events)
+	s.mux.HandleFunc("POST /api/v1/warp/switch-reserve", s.action(s.d.SwitchToReserve))
+	s.mux.HandleFunc("POST /api/v1/warp/replace-reserve", s.action(s.d.ReplaceReserve))
+	s.mux.HandleFunc("DELETE /api/v1/warp/primary", s.action(s.d.DeletePrimary))
+	s.mux.HandleFunc("DELETE /api/v1/warp/reserve", s.action(s.d.DeleteReserve))
+	s.mux.HandleFunc("POST /api/v1/vless", s.addVless)
+	s.mux.HandleFunc("DELETE /api/v1/vless/{id}", s.deleteVless)
+	s.mux.HandleFunc("POST /api/v1/vless/{id}/move", s.moveVless)
+	s.mux.Handle("/", s.ui)
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, status int, err error) {
+	writeJSON(w, status, map[string]any{"error": map[string]any{"message": err.Error()}})
+}
+
+func (s *Server) action(fn func() error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := fn(); err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}
+}
+
+func (s *Server) addVless(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("не удалось разобрать запрос"))
+		return
+	}
+	if err := s.d.AddVless(req.URL); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) deleteVless(w http.ResponseWriter, r *http.Request) {
+	if err := s.d.DeleteVless(r.PathValue("id")); err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) moveVless(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Dir int `json:"dir"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("не удалось разобрать запрос"))
+		return
+	}
+	if err := s.d.MoveVless(r.PathValue("id"), req.Dir); err != nil {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) events(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeErr(w, http.StatusInternalServerError, fmt.Errorf("поток событий не поддерживается"))
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream; charset=utf-8")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("Connection", "keep-alive")
+	h.Set("X-Accel-Buffering", "no")
+	ch, initial := s.d.Subscribe()
+	defer s.d.Unsubscribe(ch)
+	fmt.Fprintf(w, "event: state\ndata: %s\n\n", initial)
+	flusher.Flush()
+	keep := time.NewTicker(15 * time.Second)
+	defer keep.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case data := <-ch:
+			fmt.Fprintf(w, "event: state\ndata: %s\n\n", data)
+			flusher.Flush()
+		case <-keep.C:
+			fmt.Fprint(w, ": keepalive\n\n")
+			flusher.Flush()
+		}
+	}
+}
+
+func hostOnly(hostport string) string {
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		return strings.Trim(h, "[]")
+	}
+	return strings.Trim(hostport, "[]")
+}
+
+func sameHost(origin, host string) bool {
+	if origin == "" || host == "" {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	return strings.EqualFold(u.Hostname(), hostOnly(host))
+}
+
+func withCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		own := sameHost(origin, r.Host)
+		if origin != "" && !own {
+			writeErr(w, http.StatusForbidden, fmt.Errorf("запрос с чужого узла запрещён"))
+			return
+		}
+		if origin == "" {
+			switch r.Header.Get("Sec-Fetch-Site") {
+			case "cross-site", "same-site":
+				writeErr(w, http.StatusForbidden, fmt.Errorf("межсайтовый запрос запрещён"))
+				return
+			}
+		}
+		if own {
+			h := w.Header()
+			h.Set("Access-Control-Allow-Origin", origin)
+			h.Add("Vary", "Origin")
+		}
+		if r.Method == http.MethodOptions {
+			if !own {
+				writeErr(w, http.StatusForbidden, fmt.Errorf("предзапрос с чужого узла запрещён"))
+				return
+			}
+			h := w.Header()
+			h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+			h.Set("Access-Control-Allow-Headers", "Content-Type")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		next.ServeHTTP(w, r)
+	})
+}

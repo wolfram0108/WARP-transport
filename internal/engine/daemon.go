@@ -1,0 +1,1239 @@
+package engine
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"warp-transport/internal/logutil"
+	"warp-transport/internal/model"
+	"warp-transport/internal/store"
+)
+
+const DefaultPort = 8090
+
+type TransportInfo struct {
+	State   string `json:"state"`
+	Checked string `json:"checked"`
+	Message string `json:"message,omitempty"`
+}
+
+type ChannelInfo struct {
+	Slot      string   `json:"slot"`
+	Endpoint  string   `json:"endpoint"`
+	State     string   `json:"state"`
+	LatencyMS *int     `json:"latency_ms,omitempty"`
+	SpeedMbps *float64 `json:"speed_mbps,omitempty"`
+	Checked   string   `json:"checked,omitempty"`
+}
+
+type SearchProgress struct {
+	Searching bool   `json:"-"`
+	Done      int    `json:"done"`
+	Total     int    `json:"total"`
+	Endpoint  string `json:"endpoint,omitempty"`
+	Note      string `json:"note,omitempty"`
+	Error     string `json:"error,omitempty"`
+	Candidate string `json:"candidate,omitempty"`
+}
+
+type WarpInfo struct {
+	Primary   *ChannelInfo    `json:"primary"`
+	Reserve   *ChannelInfo    `json:"reserve"`
+	Searching bool            `json:"searching"`
+	Search    *SearchProgress `json:"search,omitempty"`
+}
+
+type VlessInfo struct {
+	ID      string `json:"id"`
+	Host    string `json:"host"`
+	Port    int    `json:"port"`
+	Flow    string `json:"flow"`
+	Primary bool   `json:"primary"`
+	Active  bool   `json:"active"`
+	Healthy bool   `json:"healthy"`
+}
+
+type ConnectionInfo struct {
+	ProxyType    string `json:"proxy_type"`
+	ProxyURL     string `json:"proxy_url"`
+	ProxyAddress string `json:"proxy_address"`
+	DNSType      string `json:"dns_type"`
+	DNSAddress   string `json:"dns_address"`
+	DNSPort      int    `json:"dns_port"`
+	Raw          string `json:"raw"`
+}
+
+type Snapshot struct {
+	Version    string         `json:"version"`
+	Transport  TransportInfo  `json:"transport"`
+	Warp       WarpInfo       `json:"warp"`
+	Vless      []VlessInfo    `json:"vless"`
+	Connection ConnectionInfo `json:"connection"`
+}
+
+type childProc struct {
+	cmd  *exec.Cmd
+	done chan struct{}
+	err  error
+}
+
+type Daemon struct {
+	appVersion string
+
+	mu   sync.Mutex
+	opMu sync.Mutex
+
+	state     *model.State
+	settings  store.Settings
+	warp      *WarpFile
+	endpoints []string
+	channels  map[string]model.ChannelResult
+
+	probes      map[string]map[string]bool
+	probeAt     string
+	checked     string
+	slotOK      map[string]bool
+	health      string
+	healthMsg   string
+	activeID    string
+	activeTag   string
+	failCount   int
+	reserveFail int
+
+	stateVersion  uint64
+	ifaceUp       map[string]bool
+	ifaceEndpoint map[string]string
+
+	sb          *childProc
+	runningHash string
+	kernel      *Kernel
+
+	search            *SearchProgress
+	searchGen         int
+	searchCancel      context.CancelFunc
+	searchMu          sync.Mutex
+	searchRetryAfter  time.Time
+	telemetryInFlight bool
+	telemetryTried    map[string]time.Time
+
+	subs          map[chan []byte]struct{}
+	wake          chan struct{}
+	ctx           context.Context
+	cancel        context.CancelFunc
+	lastPublished []byte
+}
+
+func New(appVersion string) (*Daemon, error) {
+	ensureBaseFiles()
+	if err := ensureWarpProfiles(); err != nil {
+		log.Printf("WARP provisioning: %v", err)
+	}
+	_, statErr := os.Stat(store.StateFile)
+	freshState := os.IsNotExist(statErr)
+	st, err := store.LoadState()
+	if err != nil {
+		return nil, err
+	}
+	if freshState && st.Primary == "" {
+		eps := store.ReadEndpoints()
+		if len(eps) > 0 {
+			st.Slots["a"] = model.SlotState{Endpoint: eps[0]}
+			st.Primary = "a"
+		}
+		if len(eps) > 1 {
+			st.Slots["b"] = model.SlotState{Endpoint: eps[1]}
+			st.Reserve = "b"
+		}
+		if err := store.SaveState(st); err != nil {
+			log.Printf("initial state: %v", err)
+		}
+	}
+	warp, err := LoadWarpFile()
+	if err != nil {
+		log.Printf("warp.json: %v", err)
+		warp = &WarpFile{MTU: 1280, Amnezia: map[string]json.RawMessage{}, Sessions: map[string]WarpSession{}}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	d := &Daemon{
+		appVersion: appVersion,
+		state:      st, settings: store.LoadSettings(), warp: warp,
+		endpoints: store.ReadEndpoints(), channels: store.LoadChannels(),
+		probes: map[string]map[string]bool{}, slotOK: map[string]bool{},
+		telemetryTried: map[string]time.Time{},
+		health:         "starting", healthMsg: "Запуск транспорта",
+		ifaceUp: map[string]bool{}, ifaceEndpoint: map[string]string{},
+		kernel: NewKernel(warp), subs: map[chan []byte]struct{}{},
+		wake: make(chan struct{}, 1), ctx: ctx, cancel: cancel,
+	}
+	_ = store.EnsureUIJSON(DefaultPort)
+	return d, nil
+}
+
+func (d *Daemon) signalWake() {
+	select {
+	case d.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (d *Daemon) versionString() string {
+	if d.appVersion == "" {
+		return "dev"
+	}
+	return d.appVersion
+}
+
+func (d *Daemon) connectionLocked() ConnectionInfo {
+	s := d.settings
+	proxy := fmt.Sprintf("socks5://127.0.0.1:%d", s.ProxyPort)
+	raw := fmt.Sprintf("PROXY_TYPE=socks5\nPROXY_URL=%s\nDNS_TYPE=udp\nDNS_ADDRESS=%s\nDNS_PORT=%d", proxy, s.DNSListen, s.DNSPort)
+	return ConnectionInfo{
+		ProxyType: "socks5", ProxyURL: proxy, ProxyAddress: proxy,
+		DNSType: "udp", DNSAddress: s.DNSListen, DNSPort: s.DNSPort, Raw: raw,
+	}
+}
+
+func (d *Daemon) channelInfoLocked(slot string) *ChannelInfo {
+	if slot != "a" && slot != "b" {
+		return nil
+	}
+	ep := d.state.Slots[slot].Endpoint
+	if ep == "" {
+		return nil
+	}
+	ci := &ChannelInfo{Slot: slot, Endpoint: ep, State: "starting"}
+	if d.probeAt != "" {
+		if d.slotOK[slot] {
+			if slot == d.state.Primary {
+				ci.State = "working"
+			} else {
+				ci.State = "ready"
+			}
+		} else {
+			ci.State = "down"
+		}
+	}
+	if r, ok := d.channels[ep]; ok {
+		if r.LatencyMS > 0 {
+			v := r.LatencyMS
+			ci.LatencyMS = &v
+		}
+		if r.SpeedMbps > 0 {
+			v := r.SpeedMbps
+			ci.SpeedMbps = &v
+		}
+		ci.Checked = r.Checked
+	}
+	return ci
+}
+
+func (d *Daemon) snapshotLocked() Snapshot {
+	s := Snapshot{
+		Version:   d.versionString(),
+		Transport: TransportInfo{State: d.health, Checked: d.checked, Message: d.healthMsg},
+		Warp: WarpInfo{
+			Primary: d.channelInfoLocked(d.state.Primary),
+			Reserve: d.channelInfoLocked(d.state.Reserve),
+		},
+		Vless: []VlessInfo{}, Connection: d.connectionLocked(),
+	}
+	if d.search != nil {
+		s.Warp.Searching = d.search.Searching
+		copy := *d.search
+		s.Warp.Search = &copy
+	}
+	primarySlot := d.state.Primary
+	for i, entry := range d.state.Vless {
+		vi := VlessInfo{ID: entry.ID, Primary: i == 0, Active: entry.ID == d.activeID}
+		if v, err := ParseVLESS(entry.URL); err == nil {
+			vi.Host = v.Host
+			vi.Port = v.Port
+			vi.Flow = v.Flow
+		} else {
+			vi.Host = "некорректная ссылка"
+		}
+		if primarySlot != "" && d.probes[primarySlot] != nil {
+			vi.Healthy = d.probes[primarySlot][entry.ID]
+		}
+		s.Vless = append(s.Vless, vi)
+	}
+	return s
+}
+
+func (d *Daemon) Snapshot() Snapshot {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.snapshotLocked()
+}
+
+func (d *Daemon) snapshotJSONLocked() []byte {
+	b, _ := json.Marshal(d.snapshotLocked())
+	return b
+}
+
+func (d *Daemon) broadcastLocked() {
+	snap := d.snapshotLocked()
+	data, _ := json.Marshal(snap)
+	compare := snap
+	compare.Transport.Checked = ""
+	key, _ := json.Marshal(compare)
+	if bytes.Equal(key, d.lastPublished) {
+		return
+	}
+	d.lastPublished = append(d.lastPublished[:0], key...)
+	for ch := range d.subs {
+		select {
+		case ch <- data:
+		default:
+			select {
+			case <-ch:
+			default:
+			}
+			select {
+			case ch <- data:
+			default:
+			}
+		}
+	}
+}
+
+func (d *Daemon) publishLocked() {
+	d.broadcastLocked()
+}
+
+func (d *Daemon) Subscribe() (chan []byte, []byte) {
+	ch := make(chan []byte, 1)
+	d.mu.Lock()
+	d.subs[ch] = struct{}{}
+	initial := d.snapshotJSONLocked()
+	d.mu.Unlock()
+	return ch, initial
+}
+
+func (d *Daemon) Unsubscribe(ch chan []byte) {
+	d.mu.Lock()
+	delete(d.subs, ch)
+	d.mu.Unlock()
+}
+
+func otherSlot(slot string) string {
+	if slot == "a" {
+		return "b"
+	}
+	return "a"
+}
+
+func outboundTag(id, slot string) string {
+	return "vless-" + id + "-" + slot
+}
+
+func cloneState(st *model.State) *model.State {
+	b, _ := json.Marshal(st)
+	var out model.State
+	_ = json.Unmarshal(b, &out)
+	if out.Slots == nil {
+		out.Slots = map[string]model.SlotState{}
+	}
+	return &out
+}
+
+func (d *Daemon) Run(ctx context.Context) {
+	ctx, cancel := context.WithCancel(ctx)
+	d.mu.Lock()
+	d.ctx = ctx
+	d.cancel = cancel
+	d.mu.Unlock()
+	d.kernel.TeardownAll()
+	d.mu.Lock()
+	d.ifaceUp = map[string]bool{}
+	d.ifaceEndpoint = map[string]string{}
+	d.health = "starting"
+	d.healthMsg = "Запуск транспорта"
+	d.publishLocked()
+	d.mu.Unlock()
+
+	interval := time.Duration(d.settings.CheckInterval) * time.Second
+	if interval < time.Second {
+		interval = 3 * time.Second
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		d.reconcile(ctx)
+		select {
+		case <-ctx.Done():
+			d.shutdown()
+			return
+		case <-d.wake:
+		case <-ticker.C:
+		}
+	}
+}
+
+func (d *Daemon) shutdown() {
+	d.mu.Lock()
+	if d.searchCancel != nil {
+		d.searchCancel()
+		d.searchCancel = nil
+	}
+	if d.search != nil {
+		d.search.Searching = false
+	}
+	d.mu.Unlock()
+	d.opMu.Lock()
+	d.stopSingBoxLocked()
+	d.kernel.TeardownAll()
+	d.opMu.Unlock()
+	_ = os.Remove(filepath.Join(store.RunDir, "health"))
+}
+
+func (d *Daemon) stopSingBoxLocked() {
+	if d.sb != nil {
+		if d.sb.cmd != nil && d.sb.cmd.Process != nil {
+			_ = d.sb.cmd.Process.Kill()
+		}
+		select {
+		case <-d.sb.done:
+		case <-time.After(3 * time.Second):
+		}
+		d.sb = nil
+	}
+	d.runningHash = ""
+	_ = os.Remove(filepath.Join(store.RunDir, "singbox.pid"))
+}
+
+func (d *Daemon) startSingBoxLocked(cfgPath, hash string) error {
+	var out io.Writer = os.Stderr
+	if rot := logutil.Default(); rot != nil {
+		out = rot
+	}
+	cmd := exec.Command("/usr/bin/sing-box", "run", "-c", cfgPath)
+	cmd.Stdout = out
+	cmd.Stderr = out
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	cp := &childProc{cmd: cmd, done: make(chan struct{})}
+	d.sb = cp
+	go func() {
+		cp.err = cmd.Wait()
+		close(cp.done)
+		d.signalWake()
+	}()
+	_ = os.WriteFile(filepath.Join(store.RunDir, "singbox.pid"), []byte(fmt.Sprintf("%d\n", cmd.Process.Pid)), 0600)
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		select {
+		case <-cp.done:
+			return fmt.Errorf("sing-box завершился: %v", cp.err)
+		default:
+		}
+		conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", d.settings.ProxyPort), 200*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			d.runningHash = hash
+			return nil
+		}
+		if time.Now().After(deadline) {
+			_ = cmd.Process.Kill()
+			<-cp.done
+			return fmt.Errorf("sing-box не открыл порт %d", d.settings.ProxyPort)
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+}
+
+func (d *Daemon) reconcile(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	d.opMu.Lock()
+	d.mu.Lock()
+	if d.sb != nil {
+		select {
+		case <-d.sb.done:
+			log.Printf("sing-box exited: %v", d.sb.err)
+			d.sb = nil
+			d.runningHash = ""
+		default:
+		}
+	}
+	slots := map[string]string{
+		"a": d.state.Slots["a"].Endpoint,
+		"b": d.state.Slots["b"].Endpoint,
+	}
+	d.mu.Unlock()
+
+	for _, slot := range []string{"a", "b"} {
+		ep := slots[slot]
+		d.mu.Lock()
+		up := d.ifaceUp[slot]
+		curEp := d.ifaceEndpoint[slot]
+		d.mu.Unlock()
+		if ep == "" {
+			if up {
+				d.kernel.TeardownSlot(slot)
+				d.mu.Lock()
+				d.ifaceUp[slot] = false
+				d.ifaceEndpoint[slot] = ""
+				d.mu.Unlock()
+			}
+			continue
+		}
+		if !up || curEp != ep {
+			if err := d.kernel.SetupSlot(slot, ep); err != nil {
+				log.Printf("kernel setup %s (%s): %v", slot, ep, err)
+				d.mu.Lock()
+				d.ifaceUp[slot] = false
+				d.ifaceEndpoint[slot] = ""
+				d.health = "degraded"
+				d.healthMsg = "Не удалось поднять WARP-интерфейс: " + err.Error()
+				d.publishLocked()
+				d.mu.Unlock()
+			} else {
+				d.mu.Lock()
+				d.ifaceUp[slot] = true
+				d.ifaceEndpoint[slot] = ep
+				d.mu.Unlock()
+			}
+		}
+	}
+
+	d.mu.Lock()
+	stCopy := cloneState(d.state)
+	stateVer := d.stateVersion
+	searching := d.search != nil && d.search.Searching
+	var ids []string
+	for _, e := range d.state.Vless {
+		ids = append(ids, e.ID)
+	}
+	d.mu.Unlock()
+
+	cfg, err := renderConfig(stCopy, d.settings)
+	if err != nil {
+		d.stopSingBoxLocked()
+		d.mu.Lock()
+		d.health = "down"
+		if errors.Is(err, errNoLinks) {
+			d.healthMsg = "Нет добавленных VLESS-ссылок"
+		} else {
+			d.healthMsg = err.Error()
+		}
+		d.activeID = ""
+		d.activeTag = ""
+		d.checked = time.Now().UTC().Format(time.RFC3339)
+		d.publishLocked()
+		d.mu.Unlock()
+		d.opMu.Unlock()
+		return
+	}
+	sum := sha256.Sum256(cfg)
+	hash := hex.EncodeToString(sum[:])
+	cfgPath := filepath.Join(store.RunDir, "config.json")
+	_ = os.MkdirAll(store.RunDir, 0700)
+	if err := os.WriteFile(cfgPath, cfg, 0600); err != nil {
+		d.opMu.Unlock()
+		return
+	}
+	if d.sb == nil || d.runningHash != hash {
+		d.stopSingBoxLocked()
+		if err := d.startSingBoxLocked(cfgPath, hash); err != nil {
+			log.Printf("sing-box start: %v", err)
+			d.stopSingBoxLocked()
+			d.mu.Lock()
+			d.health = "down"
+			d.healthMsg = "sing-box не запустился: " + err.Error()
+			d.checked = time.Now().UTC().Format(time.RFC3339)
+			d.publishLocked()
+			d.mu.Unlock()
+			d.opMu.Unlock()
+			return
+		}
+	}
+	d.mu.Lock()
+	if len(ids) > 0 && d.state.Primary != "" && d.state.Reserve == "" &&
+		(d.search == nil || !d.search.Searching) &&
+		(d.searchRetryAfter.IsZero() || time.Now().After(d.searchRetryAfter)) {
+		d.startSearchLocked(otherSlot(d.state.Primary), "Свободен резервный слот — запускаем автопоиск нового WARP-канала.")
+		searching = true
+	}
+	d.mu.Unlock()
+	d.opMu.Unlock()
+
+	if len(ids) == 0 || searching {
+		return
+	}
+	results := d.probeAll(ctx, ids)
+	if ctx.Err() != nil {
+		return
+	}
+	d.opMu.Lock()
+	d.mu.Lock()
+	if d.stateVersion == stateVer {
+		d.applyProbesLocked(ctx, results, ids)
+	}
+	d.mu.Unlock()
+	d.opMu.Unlock()
+}
+
+func (d *Daemon) probeAll(ctx context.Context, ids []string) map[string]map[string]bool {
+	type result struct {
+		slot, id string
+		ok       bool
+	}
+	ch := make(chan result, len(ids)*2)
+	sem := make(chan struct{}, 8)
+	for _, id := range ids {
+		for _, slot := range []string{"a", "b"} {
+			go func(id, slot string) {
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				tag := outboundTag(id, slot)
+				ch <- result{slot: slot, id: id, ok: clashDelay(ctx, tag)}
+			}(id, slot)
+		}
+	}
+	out := map[string]map[string]bool{"a": {}, "b": {}}
+	for range ids {
+		for range []string{"a", "b"} {
+			r := <-ch
+			out[r.slot][r.id] = r.ok
+		}
+	}
+	return out
+}
+
+func (d *Daemon) firstWorkingID(slot string, entries []model.VLESSEntry) string {
+	for _, e := range entries {
+		if d.probes[slot][e.ID] {
+			return e.ID
+		}
+	}
+	return ""
+}
+
+func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[string]bool, ids []string) {
+	d.probes = results
+	d.probeAt = time.Now().UTC().Format(time.RFC3339)
+	d.checked = d.probeAt
+	d.slotOK = map[string]bool{"a": false, "b": false}
+	for _, slot := range []string{"a", "b"} {
+		for _, id := range ids {
+			if results[slot][id] {
+				d.slotOK[slot] = true
+				break
+			}
+		}
+	}
+	if d.state.Primary == "" {
+		d.health = "down"
+		d.healthMsg = "Нет основного WARP-канала"
+		d.activeID = ""
+		d.activeTag = ""
+		d.failCount = 0
+		d.writeHealthLocked()
+		d.publishLocked()
+		return
+	}
+	activeID := d.firstWorkingID(d.state.Primary, d.state.Vless)
+	if activeID != "" {
+		tag := outboundTag(activeID, d.state.Primary)
+		if err := selectorSet(ctx, tag); err != nil {
+			d.health = "degraded"
+			d.healthMsg = "Не удалось переключить выход: " + err.Error()
+		} else {
+			if d.activeTag != tag {
+				log.Printf("active switched %s -> %s", d.activeTag, tag)
+			}
+			d.activeID = activeID
+			d.activeTag = tag
+			d.health = "up"
+			d.healthMsg = ""
+			d.failCount = 0
+		}
+		if reserve := d.state.Reserve; reserve != "" {
+			if d.slotOK[reserve] {
+				d.reserveFail = 0
+			} else {
+				d.reserveFail++
+				if d.reserveFail >= d.settings.FailThreshold && (d.search == nil || !d.search.Searching) {
+					d.state.Reserve = ""
+					d.state.Slots[reserve] = model.SlotState{}
+					d.kernel.TeardownSlot(reserve)
+					d.ifaceUp[reserve] = false
+					d.ifaceEndpoint[reserve] = ""
+					d.stateVersion++
+					if err := store.SaveState(d.state); err != nil {
+						log.Printf("save state: %v", err)
+					}
+					log.Printf("WARP reserve %s failed; replacing", reserve)
+					d.startSearchLocked(reserve, "Резервный WARP-канал не отвечает. Основной продолжает работать, ищем новый резерв.")
+					d.reserveFail = 0
+				}
+			}
+		} else {
+			d.reserveFail = 0
+		}
+		d.maybeStartTelemetryLocked()
+		d.writeHealthLocked()
+		d.publishLocked()
+		return
+	}
+	if d.state.Reserve != "" && d.firstWorkingID(d.state.Reserve, d.state.Vless) != "" {
+		if err := d.promoteReserveLocked(ctx, "Основной WARP-канал не отвечает. Резерв переведён в основной, ищем новый резерв."); err == nil {
+			d.maybeStartTelemetryLocked()
+			d.writeHealthLocked()
+			d.publishLocked()
+			return
+		}
+	}
+	d.failCount++
+	d.activeID = ""
+	d.activeTag = ""
+	d.health = "down"
+	d.healthMsg = "Нет доступных выходов через WARP"
+	if d.state.Reserve == "" && d.state.Primary != "" && d.failCount >= d.settings.FailThreshold && (d.search == nil || !d.search.Searching) {
+		old := d.state.Primary
+		d.state.Primary = ""
+		d.state.Slots[old] = model.SlotState{}
+		d.kernel.TeardownSlot(old)
+		d.ifaceUp[old] = false
+		d.ifaceEndpoint[old] = ""
+		d.stateVersion++
+		if err := store.SaveState(d.state); err != nil {
+			log.Printf("save state: %v", err)
+		}
+		d.startSearchLocked(old, "Основной WARP-канал не отвечает, резерва нет. Ищем новый основной канал.")
+		d.failCount = 0
+	}
+	d.writeHealthLocked()
+	d.publishLocked()
+}
+
+func (d *Daemon) writeHealthLocked() {
+	_ = os.MkdirAll(store.RunDir, 0700)
+	var b strings.Builder
+	fmt.Fprintf(&b, "state=%s\nchecked=%s\nprofile=%s\nendpoint=%s\nwarp=%s\n", d.health, d.checked, d.state.Primary, d.state.Slots[d.state.Primary].Endpoint, d.activeTag)
+	tmp := filepath.Join(store.RunDir, "health.tmp")
+	if err := os.WriteFile(tmp, []byte(b.String()), 0600); err == nil {
+		_ = os.Rename(tmp, filepath.Join(store.RunDir, "health"))
+	}
+}
+
+func (d *Daemon) promoteReserveLocked(ctx context.Context, reason string) error {
+	st := d.state
+	if st.Primary == "" {
+		return errors.New("нет основного WARP-канала")
+	}
+	if st.Reserve == "" || st.Slots[st.Reserve].Endpoint == "" {
+		return errors.New("резервный WARP-канал отсутствует")
+	}
+	if !d.slotOK[st.Reserve] {
+		return errors.New("резервный WARP-канал сейчас не отвечает")
+	}
+	newP := st.Reserve
+	oldP := st.Primary
+	id := d.firstWorkingID(newP, st.Vless)
+	if id == "" {
+		return errors.New("через резервный канал нет доступных VLESS-выходов")
+	}
+	tag := outboundTag(id, newP)
+	if err := selectorSet(ctx, tag); err != nil {
+		return fmt.Errorf("не удалось переключить трафик: %v", err)
+	}
+	st.Primary = newP
+	st.Reserve = ""
+	st.Slots[oldP] = model.SlotState{}
+	d.kernel.TeardownSlot(oldP)
+	d.ifaceUp[oldP] = false
+	d.ifaceEndpoint[oldP] = ""
+	d.stateVersion++
+	if err := store.SaveState(st); err != nil {
+		log.Printf("save state: %v", err)
+	}
+	d.activeID = id
+	d.activeTag = tag
+	d.health = "up"
+	d.healthMsg = ""
+	d.failCount = 0
+	log.Printf("WARP roles: primary %s -> %s, slot %s cleared (%s)", oldP, newP, oldP, reason)
+	d.startSearchLocked(oldP, reason)
+	return nil
+}
+
+func (d *Daemon) SwitchToReserve() error {
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := d.promoteReserveLocked(d.ctx, "Ручной переход на резерв. Старый основной удалён; ищем новый резерв."); err != nil {
+		return err
+	}
+	d.publishLocked()
+	d.signalWake()
+	return nil
+}
+
+func (d *Daemon) replaceReserveLocked(reason string) error {
+	st := d.state
+	if st.Primary == "" {
+		return errors.New("нет основного WARP-канала")
+	}
+	if d.search != nil && d.search.Searching {
+		return errors.New("поиск нового резерва уже идёт")
+	}
+	slot := st.Reserve
+	if slot == "" {
+		slot = otherSlot(st.Primary)
+	}
+	if slot == st.Primary {
+		slot = otherSlot(st.Primary)
+	}
+	if st.Slots[slot].Endpoint != "" {
+		st.Slots[slot] = model.SlotState{}
+		d.kernel.TeardownSlot(slot)
+		d.ifaceUp[slot] = false
+		d.ifaceEndpoint[slot] = ""
+	}
+	st.Reserve = ""
+	d.stateVersion++
+	if err := store.SaveState(st); err != nil {
+		log.Printf("save state: %v", err)
+	}
+	d.startSearchLocked(slot, reason)
+	return nil
+}
+
+func (d *Daemon) ReplaceReserve() error {
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := d.replaceReserveLocked("Резерв заменяется вручную. Основной канал продолжает работать, ищем новый резерв."); err != nil {
+		return err
+	}
+	d.publishLocked()
+	d.signalWake()
+	return nil
+}
+
+func (d *Daemon) DeleteReserve() error {
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := d.replaceReserveLocked("Резервный канал удалён. Основной продолжает работать, ищем новый резерв."); err != nil {
+		return err
+	}
+	d.publishLocked()
+	d.signalWake()
+	return nil
+}
+
+func (d *Daemon) DeletePrimary() error {
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	st := d.state
+	if st.Primary == "" {
+		return errors.New("основного WARP-канала нет")
+	}
+	if st.Reserve != "" {
+		if err := d.promoteReserveLocked(d.ctx, "Основной WARP-канал удалён. Трафик переведён на резерв, ищем новый резерв."); err != nil {
+			return err
+		}
+	} else {
+		if d.search != nil && d.search.Searching {
+			return errors.New("поиск нового резерва уже идёт")
+		}
+		old := st.Primary
+		st.Primary = ""
+		st.Slots[old] = model.SlotState{}
+		d.kernel.TeardownSlot(old)
+		d.ifaceUp[old] = false
+		d.ifaceEndpoint[old] = ""
+		d.activeID = ""
+		d.activeTag = ""
+		d.health = "down"
+		d.healthMsg = "Основной канал удалён, резерва нет — ищем новый основной"
+		d.stateVersion++
+		if err := store.SaveState(st); err != nil {
+			log.Printf("save state: %v", err)
+		}
+		d.startSearchLocked(old, "Основной WARP-канал удалён, резерв отсутствует. Ищем новый основной канал.")
+	}
+	d.publishLocked()
+	d.signalWake()
+	return nil
+}
+
+func (d *Daemon) startSearchLocked(targetSlot, reason string) {
+	d.searchGen++
+	gen := d.searchGen
+	d.searchRetryAfter = time.Time{}
+	d.reserveFail = 0
+	if d.searchCancel != nil {
+		d.searchCancel()
+	}
+	ctx, cancel := context.WithCancel(d.ctx)
+	d.searchCancel = cancel
+	d.search = &SearchProgress{Searching: true, Total: len(d.endpoints), Note: reason}
+	log.Printf("search started: target=%s total=%d reason=%s", targetSlot, len(d.endpoints), reason)
+	go d.runSearch(ctx, gen, targetSlot, reason)
+}
+
+func (d *Daemon) updateSearchProgress(gen, done, total int, endpoint, note string) {
+	d.mu.Lock()
+	if gen == d.searchGen && d.search != nil && d.search.Searching {
+		d.search.Done = done
+		d.search.Total = total
+		d.search.Endpoint = endpoint
+		if note != "" {
+			d.search.Note = note
+		}
+		d.publishLocked()
+	}
+	d.mu.Unlock()
+}
+
+func (d *Daemon) finishSearchLocked(gen int, errText string) {
+	if gen != d.searchGen || d.search == nil {
+		return
+	}
+	d.search.Searching = false
+	d.search.Error = errText
+	if errText != "" {
+		d.search.Note = ""
+		d.searchRetryAfter = time.Now().Add(30 * time.Second)
+	}
+	d.publishLocked()
+}
+
+func sortChannelResults(results []model.ChannelResult) []model.ChannelResult {
+	sorted := append([]model.ChannelResult(nil), results...)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].OK != sorted[j].OK {
+			return sorted[i].OK
+		}
+		return sorted[i].SpeedMbps > sorted[j].SpeedMbps
+	})
+	for i := range sorted {
+		sorted[i].Rank = i + 1
+	}
+	return sorted
+}
+
+func (d *Daemon) runSearch(ctx context.Context, gen int, targetSlot, reason string) {
+	d.searchMu.Lock()
+	defer d.searchMu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
+	d.mu.Lock()
+	var rawURL string
+	if d.activeID != "" {
+		for _, e := range d.state.Vless {
+			if e.ID == d.activeID {
+				rawURL = e.URL
+				break
+			}
+		}
+	}
+	if rawURL == "" && len(d.state.Vless) > 0 {
+		rawURL = d.state.Vless[0].URL
+	}
+	warp := d.warp
+	endpoints := append([]string(nil), d.endpoints...)
+	d.mu.Unlock()
+	v, err := ParseVLESS(rawURL)
+	if err != nil {
+		d.mu.Lock()
+		d.finishSearchLocked(gen, "Нет VLESS-ссылки для проверки кандидатов")
+		d.mu.Unlock()
+		return
+	}
+	if warp == nil || len(endpoints) == 0 {
+		d.mu.Lock()
+		d.finishSearchLocked(gen, "Нет списка WARP-эндпоинтов для поиска")
+		d.mu.Unlock()
+		return
+	}
+	var results []model.ChannelResult
+	for i, ep := range endpoints {
+		if ctx.Err() != nil {
+			return
+		}
+		d.updateSearchProgress(gen, i, len(endpoints), ep, "Проверяем кандидатов")
+		res := measureEndpoint(ctx, warp, ep, v)
+		if ctx.Err() != nil {
+			return
+		}
+		results = append(results, res)
+		log.Printf("search %d/%d %s ok=%v speed=%.2f Mbps latency=%d ms error=%s", i+1, len(endpoints), ep, res.OK, res.SpeedMbps, res.LatencyMS, res.Error)
+		d.updateSearchProgress(gen, i+1, len(endpoints), ep, "Проверяем кандидатов")
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	sorted := sortChannelResults(results)
+	d.mu.Lock()
+	for _, r := range results {
+		if old, ok := d.channels[r.Endpoint]; ok && old.OK && !r.OK {
+			continue
+		}
+		d.channels[r.Endpoint] = r
+	}
+	d.saveChannelsLocked()
+	d.mu.Unlock()
+
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if ctx.Err() != nil || gen != d.searchGen || d.search == nil {
+		return
+	}
+	primEp := ""
+	if d.state.Primary != "" {
+		primEp = d.state.Slots[d.state.Primary].Endpoint
+	}
+	candidate := ""
+	for _, r := range sorted {
+		if r.OK && r.Endpoint != primEp {
+			candidate = r.Endpoint
+			break
+		}
+	}
+	if candidate == "" {
+		d.finishSearchLocked(gen, "Подходящий кандидат в резерв не найден")
+		return
+	}
+	slot := targetSlot
+	if d.state.Primary == "" {
+		if slot != "a" && slot != "b" {
+			slot = "a"
+		}
+	} else {
+		if slot == "" || slot == d.state.Primary || d.state.Slots[slot].Endpoint != "" {
+			slot = otherSlot(d.state.Primary)
+		}
+		if d.state.Slots[slot].Endpoint != "" {
+			d.finishSearchLocked(gen, "Свободного слота для нового канала нет")
+			return
+		}
+	}
+	d.state.Slots[slot] = model.SlotState{Endpoint: candidate}
+	if d.state.Primary == "" {
+		d.state.Primary = slot
+		d.state.Reserve = ""
+	} else if slot != d.state.Primary {
+		d.state.Reserve = slot
+	}
+	if err := d.kernel.SetupSlot(slot, candidate); err != nil {
+		d.state.Slots[slot] = model.SlotState{}
+		if d.state.Primary == slot {
+			d.state.Primary = ""
+		}
+		if d.state.Reserve == slot {
+			d.state.Reserve = ""
+		}
+		d.finishSearchLocked(gen, "Не удалось поднять найденный канал: "+err.Error())
+		return
+	}
+	d.ifaceUp[slot] = true
+	d.ifaceEndpoint[slot] = candidate
+	d.stateVersion++
+	if err := store.SaveState(d.state); err != nil {
+		log.Printf("save state: %v", err)
+	}
+	d.search.Searching = false
+	d.searchRetryAfter = time.Time{}
+	d.search.Error = ""
+	d.search.Note = ""
+	d.search.Candidate = candidate
+	d.search.Done = len(endpoints)
+	d.search.Total = len(endpoints)
+	log.Printf("search complete: %s assigned to slot %s", candidate, slot)
+	d.publishLocked()
+	d.signalWake()
+}
+
+func (d *Daemon) saveChannelsLocked() {
+	vals := make([]model.ChannelResult, 0, len(d.channels))
+	for _, r := range d.channels {
+		vals = append(vals, r)
+	}
+	if err := store.SaveChannels(vals); err != nil {
+		log.Printf("save channels: %v", err)
+	}
+}
+
+func (d *Daemon) maybeStartTelemetryLocked() {
+	if d.telemetryInFlight || (d.search != nil && d.search.Searching) {
+		return
+	}
+	rawURL := ""
+	if d.activeID != "" {
+		for _, e := range d.state.Vless {
+			if e.ID == d.activeID {
+				rawURL = e.URL
+				break
+			}
+		}
+	}
+	if rawURL == "" && len(d.state.Vless) > 0 {
+		rawURL = d.state.Vless[0].URL
+	}
+	if rawURL == "" {
+		return
+	}
+	var target string
+	for _, slot := range []string{d.state.Primary, d.state.Reserve} {
+		if slot == "" {
+			continue
+		}
+		ep := d.state.Slots[slot].Endpoint
+		if ep == "" {
+			continue
+		}
+		if r, ok := d.channels[ep]; ok && r.OK && r.SpeedMbps > 0 && r.LatencyMS > 0 {
+			continue
+		}
+		if t := d.telemetryTried[ep]; !t.IsZero() && time.Since(t) < 60*time.Second {
+			continue
+		}
+		target = ep
+		break
+	}
+	if target == "" {
+		return
+	}
+	d.telemetryInFlight = true
+	d.telemetryTried[target] = time.Now()
+	warp := d.warp
+	go d.runTelemetry(target, rawURL, warp)
+}
+
+func (d *Daemon) runTelemetry(endpoint, rawURL string, warp *WarpFile) {
+	defer func() {
+		d.mu.Lock()
+		d.telemetryInFlight = false
+		d.mu.Unlock()
+		d.signalWake()
+	}()
+	v, err := ParseVLESS(rawURL)
+	if err != nil {
+		return
+	}
+	d.searchMu.Lock()
+	defer d.searchMu.Unlock()
+	if d.ctx.Err() != nil {
+		return
+	}
+	res := measureEndpoint(d.ctx, warp, endpoint, v)
+	if !res.OK {
+		log.Printf("telemetry %s: error=%s", endpoint, res.Error)
+		return
+	}
+	log.Printf("telemetry %s: %.2f Mbps, %d ms", endpoint, res.SpeedMbps, res.LatencyMS)
+	d.mu.Lock()
+	d.channels[endpoint] = res
+	d.saveChannelsLocked()
+	d.publishLocked()
+	d.mu.Unlock()
+}
+
+func (d *Daemon) AddVless(raw string) error {
+	if _, err := ParseVLESS(raw); err != nil {
+		return err
+	}
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.state.Vless = append(d.state.Vless, model.VLESSEntry{ID: store.NewID(), URL: strings.TrimSpace(raw)})
+	d.stateVersion++
+	if err := store.SaveState(d.state); err != nil {
+		return err
+	}
+	d.publishLocked()
+	d.signalWake()
+	return nil
+}
+
+func (d *Daemon) DeleteVless(id string) error {
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	idx := -1
+	for i, e := range d.state.Vless {
+		if e.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return errors.New("ссылка не найдена")
+	}
+	d.state.Vless = append(d.state.Vless[:idx], d.state.Vless[idx+1:]...)
+	if d.activeID == id {
+		d.activeID = ""
+		d.activeTag = ""
+	}
+	d.stateVersion++
+	if err := store.SaveState(d.state); err != nil {
+		return err
+	}
+	d.publishLocked()
+	d.signalWake()
+	return nil
+}
+
+func (d *Daemon) MoveVless(id string, dir int) error {
+	if dir != -1 && dir != 1 {
+		return errors.New("направление перемещения должно быть -1 или 1")
+	}
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	idx := -1
+	for i, e := range d.state.Vless {
+		if e.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return errors.New("ссылка не найдена")
+	}
+	to := idx + dir
+	if to < 0 || to >= len(d.state.Vless) {
+		return errors.New("ссылка уже на краю списка")
+	}
+	d.state.Vless[idx], d.state.Vless[to] = d.state.Vless[to], d.state.Vless[idx]
+	d.stateVersion++
+	if err := store.SaveState(d.state); err != nil {
+		return err
+	}
+	d.publishLocked()
+	d.signalWake()
+	return nil
+}

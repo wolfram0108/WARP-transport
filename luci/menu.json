@@ -1,0 +1,13 @@
+{
+	"admin/services/warp-transport": {
+		"title": "WARP-транспорт",
+		"order": 31,
+		"action": {
+			"type": "view",
+			"path": "warp-transport/main"
+		},
+		"depends": {
+			"acl": [ "luci-app-warp-transport" ]
+		}
+	}
+}

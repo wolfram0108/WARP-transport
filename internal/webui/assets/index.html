@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WARP-транспорт</title>
+<style>
+html, body { margin: 0; padding: 0; background: #f2f4f8; }
+</style>
+</head>
+<body>
+<warp-transport-panel id="app"></warp-transport-panel>
+<script src="/warp-panel.js"></script>
+<script>
+customElements.whenDefined('warp-transport-panel').then(function () {
+  var p = document.getElementById('app');
+  if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) p.setTheme('dark');
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+{
+	"luci-app-warp-transport": {
+		"description": "Вкладка WARP-транспорта в LuCI",
+		"read": {
+			"file": {
+				"/etc/warp-transport/ui.json": [ "read" ]
+			}
+		}
+	}
+}

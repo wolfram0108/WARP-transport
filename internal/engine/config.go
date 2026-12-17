@@ -1,0 +1,110 @@
+package engine
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"warp-transport/internal/model"
+	"warp-transport/internal/store"
+)
+
+var errNoLinks = errors.New("нет добавленных VLESS-ссылок")
+
+func vlessOutbound(tag string, v *VLESS, mark int) map[string]any {
+	return map[string]any{
+		"type": "vless", "tag": tag,
+		"server": v.Host, "server_port": v.Port, "uuid": v.UUID, "flow": v.Flow,
+		"tls": map[string]any{
+			"enabled": true, "server_name": v.SNI,
+			"utls":    map[string]any{"enabled": true, "fingerprint": v.FP},
+			"reality": map[string]any{"enabled": true, "public_key": v.PBK, "short_id": v.SID},
+		},
+		"routing_mark":    mark,
+		"connect_timeout": "3s",
+	}
+}
+
+func renderConfig(st *model.State, s store.Settings) ([]byte, error) {
+	if len(st.Vless) == 0 {
+		return nil, errNoLinks
+	}
+	outbounds := []any{map[string]any{"type": "direct", "tag": "direct"}}
+	var tags []string
+	for _, entry := range st.Vless {
+		v, err := ParseVLESS(entry.URL)
+		if err != nil {
+			return nil, fmt.Errorf("ссылка %s: %w", entry.ID, err)
+		}
+		for _, slot := range []string{"a", "b"} {
+			tag := fmt.Sprintf("vless-%s-%s", entry.ID, slot)
+			mark := 1306
+			if slot == "b" {
+				mark = 1307
+			}
+			outbounds = append(outbounds, vlessOutbound(tag, v, mark))
+			tags = append(tags, tag)
+		}
+	}
+	outbounds = append(outbounds, map[string]any{
+		"type": "selector", "tag": "auto", "outbounds": tags,
+		"default": tags[0], "interrupt_exist_connections": true,
+	})
+	cfg := map[string]any{
+		"log": map[string]any{"level": "warn"},
+		"inbounds": []any{
+			map[string]any{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": s.ProxyPort},
+			map[string]any{"type": "direct", "tag": "dns-in", "listen": s.DNSListen, "listen_port": s.DNSPort, "network": "udp", "override_address": "127.0.0.53", "override_port": 53},
+		},
+		"outbounds":    outbounds,
+		"route":        map[string]any{"final": "auto"},
+		"experimental": map[string]any{"clash_api": map[string]any{"external_controller": "127.0.0.1:19090"}},
+	}
+	return json.MarshalIndent(cfg, "", "  ")
+}
+
+func renderRankConfig(w *WarpFile, endpoint string, v *VLESS) ([]byte, error) {
+	host, portStr, ok := strings.Cut(endpoint, ":")
+	if !ok || host == "" || portStr == "" || strings.Contains(portStr, ":") {
+		return nil, fmt.Errorf("некорректный WARP-эндпоинт: %s", endpoint)
+	}
+	var port int
+	if _, err := fmt.Sscanf(portStr, "%d", &port); err != nil || port < 1 || port > 65535 {
+		return nil, fmt.Errorf("некорректный порт WARP-эндпоинта: %s", endpoint)
+	}
+	sess, ok := w.Sessions["probe"]
+	if !ok {
+		return nil, errors.New("в warp.json нет профиля probe")
+	}
+	cfg := map[string]any{
+		"log": map[string]any{"level": "error"},
+		"endpoints": []any{
+			map[string]any{
+				"type": "wireguard", "tag": "warp-probe", "mtu": w.MTU,
+				"address": sess.Address, "private_key": sess.PrivateKey,
+				"peers": []any{map[string]any{
+					"address": host, "port": port, "public_key": sess.PeerPublicKey,
+					"allowed_ips": []string{"0.0.0.0/0", "::/0"}, "persistent_keepalive_interval": 25,
+				}},
+				"amnezia": w.Amnezia,
+			},
+		},
+		"inbounds": []any{map[string]any{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 18083}},
+		"outbounds": []any{
+			map[string]any{"type": "direct", "tag": "direct"},
+			map[string]any{
+				"type": "vless", "tag": "vless-probe",
+				"server": v.Host, "server_port": v.Port, "uuid": v.UUID, "flow": v.Flow,
+				"tls": map[string]any{
+					"enabled": true, "server_name": v.SNI,
+					"utls":    map[string]any{"enabled": true, "fingerprint": v.FP},
+					"reality": map[string]any{"enabled": true, "public_key": v.PBK, "short_id": v.SID},
+				},
+				"detour": "warp-probe", "connect_timeout": "3s",
+			},
+		},
+		"route": map[string]any{"final": "vless-probe", "auto_detect_interface": true},
+	}
+	return json.MarshalIndent(cfg, "", "  ")
+}

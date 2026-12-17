@@ -1,0 +1,101 @@
+#!/bin/sh
+# Installs or updates warp-transport on OpenWrt 24.10 (opkg) or 25.12 (apk).
+# Usage: wget -qO- https://raw.githubusercontent.com/wolfram0108/WARP-transport/master/install.sh | sh
+# Remove: wget -qO- .../install.sh | sh -s -- remove
+set -u
+
+REPO_RAW="${WARP_TRANSPORT_RAW:-https://raw.githubusercontent.com/wolfram0108/WARP-transport/master}"
+VERSION="0.2.5"
+SB_VERSION="1.13.18-extended-2.6.5"
+MODE="${1:-install}"
+
+say() { echo "warp-transport: $*"; }
+die() { echo "warp-transport: ОШИБКА: $*" >&2; exit 1; }
+
+[ "$(id -u)" = "0" ] || die "запустите от root"
+[ -f /etc/openwrt_release ] || die "поддерживается только OpenWrt"
+. /etc/openwrt_release
+REL="${DISTRIB_RELEASE:-}"
+ARCH="${DISTRIB_ARCH:-}"
+TGT="$(printf '%s' "${DISTRIB_TARGET:-}" | tr '/' '_')"
+[ -n "$REL" ] && [ -n "$ARCH" ] && [ -n "$TGT" ] || die "не удалось определить версию/архитектуру OpenWrt"
+
+case "$REL" in
+  24.10*) PM=opkg; EXT=ipk; OUR_DIR=opkg ;;
+  25.12*) PM=apk; EXT=apk; OUR_DIR=apk ;;
+  *) die "поддерживаются OpenWrt 24.10 и 25.12, обнаружено $REL" ;;
+esac
+
+case "$ARCH" in
+  mipsel_24kc|x86_64) ;;
+  *) die "для архитектуры $ARCH пакет warp-transport пока не собран" ;;
+esac
+
+if [ "$MODE" = "remove" ]; then
+  [ -x /etc/init.d/warp-transport ] && /etc/init.d/warp-transport stop >/dev/null 2>&1 || true
+  [ -x /etc/init.d/warp-transport ] && /etc/init.d/warp-transport disable >/dev/null 2>&1 || true
+  if [ "$PM" = "opkg" ]; then
+    opkg remove warp-transport >/dev/null 2>&1 || true
+  else
+    apk del warp-transport >/dev/null 2>&1 || true
+  fi
+  rm -rf /tmp/luci-modulecache /tmp/luci-indexcache*
+  [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1 || true
+  say "удалён; данные /etc/warp-transport сохранены"
+  exit 0
+fi
+
+fetch() {
+  url="$1"; out="$2"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --connect-timeout 15 --max-time 180 -o "$out" "$url"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$out" "$url"
+  else
+    return 1
+  fi
+}
+
+TMP="$(mktemp -d /tmp/wt-install.XXXXXX 2>/dev/null || echo /tmp/wt-install-$$)"
+mkdir -p "$TMP"
+trap 'rm -rf "$TMP"' EXIT INT TERM
+
+say "OpenWrt $REL, $ARCH, $TGT — установка/обновление warp-transport $VERSION"
+
+if [ "$PM" = "opkg" ]; then
+  opkg update >/tmp/wt-opkg-update.log 2>&1 || true
+  for p in curl ip-full ca-bundle firewall4 kmod-inet-diag kmod-tun kmod-nft-queue; do
+    opkg list-installed 2>/dev/null | grep -q "^$p " || opkg install "$p" >/tmp/wt-opkg-dep.log 2>&1 || die "не удалось установить $p: $(tail -3 /tmp/wt-opkg-dep.log | tr '\n' ' ')"
+  done
+else
+  apk update >/tmp/wt-apk-update.log 2>&1 || die "apk update: $(tail -3 /tmp/wt-apk-update.log | tr '\n' ' ')"
+  apk add curl ip-full ca-bundle firewall4 kmod-inet-diag kmod-tun kmod-nft-queue >/tmp/wt-apk-dep.log 2>&1 || die "не удалось установить базовые зависимости: $(tail -3 /tmp/wt-apk-dep.log | tr '\n' ' ')"
+fi
+
+AWG_BASE="https://github.com/Slava-Shchipunov/awg-openwrt/releases/download/v$REL"
+for p in kmod-amneziawg amneziawg-tools; do
+  fetch "$AWG_BASE/${p}_v${REL}_${ARCH}_${TGT}.${EXT}" "$TMP/${p}.${EXT}" || die "не удалось скачать $p для ${REL}/${ARCH}/${TGT}"
+done
+
+SB_URL="https://github.com/shtorm-7/sing-box-extended/releases/download/v${SB_VERSION}/sing-box-extended_${SB_VERSION}_openwrt_${ARCH}.${EXT}"
+fetch "$SB_URL" "$TMP/sing-box-extended.${EXT}" || die "не удалось скачать sing-box-extended для ${ARCH}"
+
+OUR_URL="$REPO_RAW/dist/${OUR_DIR}/${ARCH}/warp-transport_${VERSION}_${ARCH}.${EXT}"
+fetch "$OUR_URL" "$TMP/warp-transport.${EXT}" || die "не удалось скачать пакет warp-transport: $OUR_URL"
+
+if [ "$PM" = "opkg" ]; then
+  opkg install "$TMP/kmod-amneziawg.ipk" "$TMP/amneziawg-tools.ipk" "$TMP/sing-box-extended.ipk" >/tmp/wt-opkg-runtime.log 2>&1 || die "зависимости: $(tail -5 /tmp/wt-opkg-runtime.log | tr '\n' ' ')"
+  opkg install "$TMP/warp-transport.ipk" >/tmp/wt-opkg-install.log 2>&1 || die "установка: $(tail -5 /tmp/wt-opkg-install.log | tr '\n' ' ')"
+else
+  apk add --allow-untrusted "$TMP/kmod-amneziawg.apk" "$TMP/amneziawg-tools.apk" "$TMP/sing-box-extended.apk" >/tmp/wt-apk-runtime.log 2>&1 || die "зависимости: $(tail -5 /tmp/wt-apk-runtime.log | tr '\n' ' ')"
+  apk add --allow-untrusted "$TMP/warp-transport.apk" >/tmp/wt-apk-install.log 2>&1 || die "установка: $(tail -5 /tmp/wt-apk-install.log | tr '\n' ' ')"
+fi
+
+i=0
+while [ "$i" -lt 15 ]; do
+  /etc/init.d/warp-transport status >/dev/null 2>&1 && break
+  sleep 1
+  i=$((i + 1))
+done
+/etc/init.d/warp-transport status >/dev/null 2>&1 || die "служба warp-transport не запустилась, смотрите /var/log/warp-transport.log"
+say "готово: служба работает; LuCI → Services → WARP-транспорт; порт 8090"

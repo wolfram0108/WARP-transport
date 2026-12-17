@@ -1,0 +1,285 @@
+package store
+
+import (
+	"bufio"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"warp-transport/internal/model"
+)
+
+const (
+	Dir       = "/etc/warp-transport"
+	RunDir    = "/var/run/warp-transport"
+	LogPath   = "/var/log/warp-transport.log"
+	UIJSON    = "/etc/warp-transport/ui.json"
+	StateFile = "/etc/warp-transport/state.json"
+)
+
+type Settings struct {
+	ProxyPort     int
+	DNSListen     string
+	DNSPort       int
+	CheckInterval int
+	FailThreshold int
+	MTU           int
+	LogMaxBytes   int64
+	LogKeep       int
+}
+
+func DefaultSettings() Settings {
+	return Settings{ProxyPort: 10810, DNSListen: "127.0.0.53", DNSPort: 53, CheckInterval: 3, FailThreshold: 2, MTU: 1280, LogMaxBytes: 512 * 1024, LogKeep: 3}
+}
+
+func LoadSettings() Settings {
+	s := DefaultSettings()
+	f, err := os.Open(filepath.Join(Dir, "config"))
+	if err != nil {
+		return s
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.Trim(strings.TrimSpace(v), `"'`)
+		n, _ := strconv.Atoi(v)
+		switch k {
+		case "PROXY_PORT":
+			if n > 0 && n < 65536 {
+				s.ProxyPort = n
+			}
+		case "DNS_LISTEN":
+			if v != "" {
+				s.DNSListen = v
+			}
+		case "DNS_PORT":
+			if n > 0 && n < 65536 {
+				s.DNSPort = n
+			}
+		case "CHECK_INTERVAL":
+			if n > 0 {
+				s.CheckInterval = n
+			}
+		case "CHECK_FAIL_THRESHOLD":
+			if n > 0 {
+				s.FailThreshold = n
+			}
+		case "MTU":
+			if n > 0 {
+				s.MTU = n
+			}
+		case "LOG_MAX_BYTES":
+			if n64, err := strconv.ParseInt(v, 10, 64); err == nil && n64 > 0 {
+				s.LogMaxBytes = n64
+			}
+		case "LOG_KEEP":
+			if n > 0 {
+				s.LogKeep = n
+			}
+		}
+	}
+	return s
+}
+
+func NewID() string {
+	b := make([]byte, 6)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%x", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b)
+}
+
+func readLine(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(strings.Split(string(b), "\n")[0])
+}
+
+func writeAtomic(path string, data []byte, perm os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return err
+	}
+	_ = os.Chmod(tmp, perm)
+	return os.Rename(tmp, path)
+}
+
+func Normalize(st *model.State) {
+	if st.Slots == nil {
+		st.Slots = map[string]model.SlotState{}
+	}
+	for _, s := range []string{"a", "b"} {
+		if _, ok := st.Slots[s]; !ok {
+			st.Slots[s] = model.SlotState{}
+		}
+	}
+	if st.Primary != "a" && st.Primary != "b" {
+		st.Primary = ""
+	}
+	if st.Reserve != "a" && st.Reserve != "b" {
+		st.Reserve = ""
+	}
+	if st.Primary != "" && st.Slots[st.Primary].Endpoint == "" {
+		st.Primary = ""
+	}
+	if st.Reserve != "" && st.Slots[st.Reserve].Endpoint == "" {
+		st.Reserve = ""
+	}
+	if st.Reserve != "" && st.Reserve == st.Primary {
+		st.Reserve = ""
+	}
+	if st.Primary == "" && st.Reserve != "" {
+		st.Primary = st.Reserve
+		st.Reserve = ""
+	}
+}
+
+func LoadState() (*model.State, error) {
+	st := &model.State{Slots: map[string]model.SlotState{}}
+	if b, err := os.ReadFile(StateFile); err == nil {
+		if err := json.Unmarshal(b, st); err != nil {
+			return nil, err
+		}
+		Normalize(st)
+		return st, nil
+	}
+	curA := readLine(filepath.Join(Dir, "current"))
+	curB := readLine(filepath.Join(Dir, "current-b"))
+	if curA != "" {
+		st.Slots["a"] = model.SlotState{Endpoint: curA}
+		st.Primary = "a"
+	}
+	if curB != "" {
+		st.Slots["b"] = model.SlotState{Endpoint: curB}
+		if st.Primary == "" {
+			st.Primary = "b"
+		} else {
+			st.Reserve = "b"
+		}
+	}
+	for _, name := range []string{"eu", "us"} {
+		if b, err := os.ReadFile(filepath.Join(Dir, "links", name+".conf")); err == nil {
+			raw := strings.TrimSpace(string(b))
+			if raw != "" {
+				st.Vless = append(st.Vless, model.VLESSEntry{ID: NewID(), URL: raw})
+			}
+		}
+	}
+	Normalize(st)
+	if err := SaveState(st); err != nil {
+		return nil, err
+	}
+	return st, nil
+}
+
+func SaveState(st *model.State) error {
+	Normalize(st)
+	if err := os.MkdirAll(Dir, 0700); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+	if err := writeAtomic(StateFile, b, 0600); err != nil {
+		return err
+	}
+	writeEndpointFile("current", st.Slots["a"].Endpoint)
+	writeEndpointFile("current-b", st.Slots["b"].Endpoint)
+	return nil
+}
+
+func writeEndpointFile(name, endpoint string) {
+	path := filepath.Join(Dir, name)
+	if endpoint == "" {
+		_ = os.Remove(path)
+		return
+	}
+	_ = writeAtomic(path, []byte(endpoint+"\n"), 0644)
+}
+
+func EnsureUIJSON(port int) error {
+	b := []byte(fmt.Sprintf("{\"port\":%d}\n", port))
+	return writeAtomic(UIJSON, b, 0644)
+}
+
+func ReadEndpoints() []string {
+	b, err := os.ReadFile(filepath.Join(Dir, "endpoints"))
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, line := range strings.Split(string(b), "\n") {
+		ep := strings.TrimSpace(line)
+		if ep == "" || seen[ep] {
+			continue
+		}
+		seen[ep] = true
+		out = append(out, ep)
+	}
+	return out
+}
+
+func LoadChannels() map[string]model.ChannelResult {
+	out := map[string]model.ChannelResult{}
+	b, err := os.ReadFile(filepath.Join(Dir, "channels.json"))
+	if err != nil {
+		return out
+	}
+	var f model.ChannelsFile
+	if json.Unmarshal(b, &f) != nil {
+		return out
+	}
+	for _, r := range f.Results {
+		out[r.Endpoint] = r
+	}
+	return out
+}
+
+func SaveChannels(results []model.ChannelResult) error {
+	sorted := append([]model.ChannelResult(nil), results...)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].OK != sorted[j].OK {
+			return sorted[i].OK
+		}
+		return sorted[i].SpeedMbps > sorted[j].SpeedMbps
+	})
+	for i := range sorted {
+		sorted[i].Rank = i + 1
+	}
+	f := model.ChannelsFile{
+		Updated: time.Now().UTC().Format(time.RFC3339),
+		Test:    "https://speed.cloudflare.com/__down?bytes=8388608 (after 256 KiB warm-up)",
+		Bytes:   8388608,
+		Results: sorted,
+	}
+	b, err := json.MarshalIndent(f, "", "  ")
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+	return writeAtomic(filepath.Join(Dir, "channels.json"), b, 0644)
+}

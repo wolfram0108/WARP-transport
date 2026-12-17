@@ -1,0 +1,86 @@
+<div class="shell">
+
+  <header class="top">
+    <div>
+      <p class="eyebrow">Сервисы роутера</p>
+      <h1>WARP-транспорт</h1>
+    </div>
+    <div class="overall starting" id="overall"><span class="status-dot"></span><span id="overallText">Подключение…</span></div>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="Разделы WARP-транспорта">
+    <button class="tab" id="tab-warp" role="tab" aria-selected="true" aria-controls="view-warp" data-tab="warp">WARP</button>
+    <button class="tab" id="tab-vless" role="tab" aria-selected="false" aria-controls="view-vless" data-tab="vless">Тоннели</button>
+  </nav>
+
+  <main>
+    <section class="view" id="view-warp" role="tabpanel" aria-labelledby="tab-warp">
+      <div class="section-head">
+        <div>
+          <h2>WARP-каналы</h2>
+        </div>
+      </div>
+
+      <div class="channel-grid" id="channelGrid"></div>
+
+      <section class="card connect">
+        <div class="connect-head">
+          <div>
+            <h2>Параметры для подключения</h2>
+          </div>
+        </div>
+        <div class="param-tiles">
+          <div class="param-tile">
+            <div class="param-head">
+              <span class="param-label">SOCKS5-прокси</span>
+              <button class="copy-btn" type="button" id="copyProxy" data-copy="127.0.0.1:10810" data-label="SOCKS5-прокси">Копировать</button>
+            </div>
+            <code id="proxyValue">127.0.0.1:10810</code>
+          </div>
+          <div class="param-tile">
+            <div class="param-head">
+              <span class="param-label">DNS (UDP)</span>
+              <button class="copy-btn" type="button" id="copyDNS" data-copy="127.0.0.53:53" data-label="DNS">Копировать</button>
+            </div>
+            <code id="dnsValue">127.0.0.53:53</code>
+          </div>
+        </div>
+      </section>
+    </section>
+
+    <section class="view" id="view-vless" role="tabpanel" aria-labelledby="tab-vless" hidden>
+      <div class="section-head">
+        <div>
+          <h2>VLESS-тоннели</h2>
+        </div>
+      </div>
+
+      <div class="card add-card">
+        <form class="add-row" id="addForm" novalidate>
+          <label for="linkInput" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap">VLESS-ссылка</label>
+          <input id="linkInput" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Вставьте VLESS-ссылку: vless://…">
+          <button class="btn btn-primary" type="submit">Добавить ссылку</button>
+        </form>
+        <p class="form-error" id="formError" hidden></p>
+      </div>
+
+      <div class="card vless-card">
+        <ol class="vless-list" id="vlessList"></ol>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<dialog id="confirmDialog" aria-labelledby="dialogTitle">
+  <div class="dialog-body">
+    <div class="dialog-icon" id="dialogIcon">?</div>
+    <h3 id="dialogTitle"></h3>
+    <p id="dialogText"></p>
+  </div>
+  <div class="dialog-actions">
+    <button class="btn btn-secondary" type="button" id="dialogCancel">Отмена</button>
+    <button class="btn btn-danger" type="button" id="dialogConfirm"></button>
+  </div>
+</dialog>
