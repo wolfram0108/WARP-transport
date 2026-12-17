@@ -104,16 +104,18 @@ type Daemon struct {
 	endpoints []string
 	channels  map[string]model.ChannelResult
 
-	probes      map[string]map[string]bool
-	probeAt     string
-	checked     string
-	slotOK      map[string]bool
-	health      string
-	healthMsg   string
-	activeID    string
-	activeTag   string
-	failCount   int
-	reserveFail int
+	probes       map[string]map[string]bool
+	probeAt      string
+	checked      string
+	slotOK       map[string]bool
+	health       string
+	healthMsg    string
+	activeID     string
+	activeTag    string
+	reserveFail  int
+	primaryFails int
+	activeFails  int
+	recoverCount int
 
 	stateVersion  uint64
 	ifaceUp       map[string]bool
@@ -454,7 +456,7 @@ func (d *Daemon) startSingBoxLocked(cfgPath, hash string) error {
 			<-cp.done
 			return fmt.Errorf("sing-box не открыл порт %d", d.settings.ProxyPort)
 		}
-		time.Sleep(150 * time.Millisecond)
+		time.Sleep(25 * time.Millisecond)
 	}
 }
 
@@ -627,6 +629,55 @@ func (d *Daemon) firstWorkingID(slot string, entries []model.VLESSEntry) string 
 	return ""
 }
 
+func (d *Daemon) failThreshold() int {
+	if d.settings.FailThreshold < 1 {
+		return 1
+	}
+	return d.settings.FailThreshold
+}
+
+func (d *Daemon) pickActiveLocked(slot string, entries []model.VLESSEntry, results map[string]map[string]bool) (string, string, bool) {
+	threshold := d.failThreshold()
+	first := d.firstWorkingID(slot, entries)
+	current := d.activeID != "" && d.activeTag == outboundTag(d.activeID, slot)
+	if !current {
+		d.activeFails = 0
+		d.recoverCount = 0
+		if first == "" {
+			return "", "", false
+		}
+		return first, outboundTag(first, slot), true
+	}
+	if results[slot][d.activeID] {
+		d.activeFails = 0
+		if first == d.activeID {
+			d.recoverCount = 0
+			return d.activeID, d.activeTag, true
+		}
+		// Hold the working exit until the higher-priority one passes the fail threshold.
+		d.recoverCount++
+		if d.recoverCount < threshold {
+			return d.activeID, d.activeTag, true
+		}
+		d.recoverCount = 0
+		return first, outboundTag(first, slot), true
+	}
+	d.recoverCount = 0
+	d.activeFails++
+	if first == "" {
+		if d.activeFails < threshold {
+			return d.activeID, d.activeTag, false
+		}
+		d.activeFails = 0
+		return "", "", false
+	}
+	if d.activeFails < threshold {
+		return d.activeID, d.activeTag, false
+	}
+	d.activeFails = 0
+	return first, outboundTag(first, slot), true
+}
+
 func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[string]bool, ids []string) {
 	d.probes = results
 	d.probeAt = time.Now().UTC().Format(time.RFC3339)
@@ -640,19 +691,27 @@ func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[s
 			}
 		}
 	}
+	threshold := d.failThreshold()
 	if d.state.Primary == "" {
 		d.health = "down"
 		d.healthMsg = "Нет основного WARP-канала"
 		d.activeID = ""
 		d.activeTag = ""
-		d.failCount = 0
+		d.primaryFails = 0
+		d.activeFails = 0
+		d.recoverCount = 0
 		d.writeHealthLocked()
 		d.publishLocked()
 		return
 	}
-	activeID := d.firstWorkingID(d.state.Primary, d.state.Vless)
+	primary := d.state.Primary
+	if d.slotOK[primary] {
+		d.primaryFails = 0
+	} else {
+		d.primaryFails++
+	}
+	activeID, tag, healthy := d.pickActiveLocked(primary, d.state.Vless, results)
 	if activeID != "" {
-		tag := outboundTag(activeID, d.state.Primary)
 		if err := selectorSet(ctx, tag); err != nil {
 			d.health = "degraded"
 			d.healthMsg = "Не удалось переключить выход: " + err.Error()
@@ -662,16 +721,20 @@ func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[s
 			}
 			d.activeID = activeID
 			d.activeTag = tag
-			d.health = "up"
-			d.healthMsg = ""
-			d.failCount = 0
+			if healthy {
+				d.health = "up"
+				d.healthMsg = ""
+			} else {
+				d.health = "degraded"
+				d.healthMsg = "Активный выход не ответил на проверку; ждём подтверждения"
+			}
 		}
 		if reserve := d.state.Reserve; reserve != "" {
 			if d.slotOK[reserve] {
 				d.reserveFail = 0
 			} else {
 				d.reserveFail++
-				if d.reserveFail >= d.settings.FailThreshold && (d.search == nil || !d.search.Searching) {
+				if d.reserveFail >= threshold && (d.search == nil || !d.search.Searching) {
 					d.state.Reserve = ""
 					d.state.Slots[reserve] = model.SlotState{}
 					d.kernel.TeardownSlot(reserve)
@@ -694,20 +757,29 @@ func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[s
 		d.publishLocked()
 		return
 	}
+	if d.primaryFails < threshold {
+		d.health = "degraded"
+		d.healthMsg = "Основной WARP-канал не отвечает; ждём подтверждения"
+		d.writeHealthLocked()
+		d.publishLocked()
+		return
+	}
 	if d.state.Reserve != "" && d.firstWorkingID(d.state.Reserve, d.state.Vless) != "" {
 		if err := d.promoteReserveLocked(ctx, "Основной WARP-канал не отвечает. Резерв переведён в основной, ищем новый резерв."); err == nil {
+			d.primaryFails = 0
+			d.activeFails = 0
+			d.recoverCount = 0
 			d.maybeStartTelemetryLocked()
 			d.writeHealthLocked()
 			d.publishLocked()
 			return
 		}
 	}
-	d.failCount++
 	d.activeID = ""
 	d.activeTag = ""
 	d.health = "down"
 	d.healthMsg = "Нет доступных выходов через WARP"
-	if d.state.Reserve == "" && d.state.Primary != "" && d.failCount >= d.settings.FailThreshold && (d.search == nil || !d.search.Searching) {
+	if d.state.Reserve == "" && d.state.Primary != "" && d.primaryFails >= threshold && (d.search == nil || !d.search.Searching) {
 		old := d.state.Primary
 		d.state.Primary = ""
 		d.state.Slots[old] = model.SlotState{}
@@ -719,7 +791,9 @@ func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[s
 			log.Printf("save state: %v", err)
 		}
 		d.startSearchLocked(old, "Основной WARP-канал не отвечает, резерва нет. Ищем новый основной канал.")
-		d.failCount = 0
+		d.primaryFails = 0
+		d.activeFails = 0
+		d.recoverCount = 0
 	}
 	d.writeHealthLocked()
 	d.publishLocked()
@@ -770,7 +844,10 @@ func (d *Daemon) promoteReserveLocked(ctx context.Context, reason string) error 
 	d.activeTag = tag
 	d.health = "up"
 	d.healthMsg = ""
-	d.failCount = 0
+	d.primaryFails = 0
+	d.activeFails = 0
+	d.recoverCount = 0
+	d.writeHealthLocked()
 	log.Printf("WARP roles: primary %s -> %s, slot %s cleared (%s)", oldP, newP, oldP, reason)
 	d.startSearchLocked(oldP, reason)
 	return nil

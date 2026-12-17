@@ -12,6 +12,11 @@ import (
 
 var errNoLinks = errors.New("нет добавленных VLESS-ссылок")
 
+const (
+	routeMarkA = 1306
+	routeMarkB = 1307
+)
+
 func vlessOutbound(tag string, v *VLESS, mark int) map[string]any {
 	return map[string]any{
 		"type": "vless", "tag": tag,
@@ -30,7 +35,11 @@ func renderConfig(st *model.State, s store.Settings) ([]byte, error) {
 	if len(st.Vless) == 0 {
 		return nil, errNoLinks
 	}
-	outbounds := []any{map[string]any{"type": "direct", "tag": "direct"}}
+	outbounds := []any{
+		map[string]any{"type": "direct", "tag": "direct"},
+		map[string]any{"type": "direct", "tag": "dns-warp-a", "routing_mark": routeMarkA},
+		map[string]any{"type": "direct", "tag": "dns-warp-b", "routing_mark": routeMarkB},
+	}
 	var tags []string
 	for _, entry := range st.Vless {
 		v, err := ParseVLESS(entry.URL)
@@ -39,9 +48,9 @@ func renderConfig(st *model.State, s store.Settings) ([]byte, error) {
 		}
 		for _, slot := range []string{"a", "b"} {
 			tag := fmt.Sprintf("vless-%s-%s", entry.ID, slot)
-			mark := 1306
+			mark := routeMarkA
 			if slot == "b" {
-				mark = 1307
+				mark = routeMarkB
 			}
 			outbounds = append(outbounds, vlessOutbound(tag, v, mark))
 			tags = append(tags, tag)
@@ -49,16 +58,32 @@ func renderConfig(st *model.State, s store.Settings) ([]byte, error) {
 	}
 	outbounds = append(outbounds, map[string]any{
 		"type": "selector", "tag": "auto", "outbounds": tags,
-		"default": tags[0], "interrupt_exist_connections": true,
+		"default": tags[0], "interrupt_exist_connections": false,
 	})
+	primary := st.Primary
+	if primary != "a" && primary != "b" {
+		primary = "a"
+	}
 	cfg := map[string]any{
 		"log": map[string]any{"level": "warn"},
 		"inbounds": []any{
 			map[string]any{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": s.ProxyPort},
-			map[string]any{"type": "direct", "tag": "dns-in", "listen": s.DNSListen, "listen_port": s.DNSPort, "network": "udp", "override_address": "127.0.0.53", "override_port": 53},
+			map[string]any{"type": "direct", "tag": "dns-in", "listen": s.DNSListen, "listen_port": s.DNSPort, "network": "udp", "override_address": "1.1.1.1", "override_port": 53},
 		},
-		"outbounds":    outbounds,
-		"route":        map[string]any{"final": "auto"},
+		"outbounds": outbounds,
+		"dns": map[string]any{
+			"servers": []any{
+				map[string]any{"tag": "remote", "type": "udp", "server": "1.1.1.1", "server_port": 53, "detour": "dns-warp-" + primary},
+			},
+			"final":          "remote",
+			"cache_capacity": 4096,
+			"disable_cache":  false,
+			"disable_expire": false,
+		},
+		"route": map[string]any{
+			"rules": []any{map[string]any{"inbound": []string{"dns-in"}, "action": "hijack-dns"}},
+			"final": "auto",
+		},
 		"experimental": map[string]any{"clash_api": map[string]any{"external_controller": "127.0.0.1:19090"}},
 	}
 	return json.MarshalIndent(cfg, "", "  ")

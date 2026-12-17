@@ -145,13 +145,33 @@ func ensureWarpProfiles() error {
 	}
 	log.Printf("warp.json отсутствует: регистрируем WARP-профили a, b, probe")
 	sessions := map[string]WarpSession{}
-	for _, name := range []string{"a", "b", "probe"} {
-		s, err := registerWarpSession()
-		if err != nil {
-			return fmt.Errorf("профиль %s: %w", name, err)
+	type registration struct {
+		name string
+		s    WarpSession
+		err  error
+	}
+	names := []string{"a", "b", "probe"}
+	results := make(chan registration, len(names))
+	for _, name := range names {
+		go func(name string) {
+			s, err := registerWarpSession()
+			results <- registration{name: name, s: s, err: err}
+		}(name)
+	}
+	var firstErr error
+	for range names {
+		r := <-results
+		if r.err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("профиль %s: %w", r.name, r.err)
+			}
+			continue
 		}
-		sessions[name] = s
-		log.Printf("WARP-профиль %s зарегистрирован", name)
+		sessions[r.name] = r.s
+		log.Printf("WARP-профиль %s зарегистрирован", r.name)
+	}
+	if firstErr != nil {
+		return firstErr
 	}
 	i1 := ""
 	if _, err := exec.LookPath("awg"); err == nil {

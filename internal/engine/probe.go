@@ -22,11 +22,11 @@ import (
 const clashAPI = "http://127.0.0.1:19090"
 
 func clashDelay(ctx context.Context, tag string) bool {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, clashAPI+"/proxies/"+url.PathEscape(tag)+"/delay?timeout=1500&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, clashAPI+"/proxies/"+url.PathEscape(tag)+"/delay?timeout=5000&url=http%3A%2F%2Fcp.cloudflare.com%2Fgenerate_204", nil)
 	if err != nil {
 		return false
 	}
-	client := &http.Client{Timeout: 3 * time.Second}
+	client := &http.Client{Timeout: 7 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return false
