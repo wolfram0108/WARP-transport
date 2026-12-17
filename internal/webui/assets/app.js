@@ -10,8 +10,6 @@ function boot(root, host) {
   const powerLabel = $('#powerLabel');
   const powerHover = $('#powerHover');
   const autostartToggle = $('#autostartToggle');
-  const overall = $('#overall');
-  const overallText = $('#overallText');
   const toastEl = $('#toast');
   const dialog = $('#confirmDialog');
   const dialogTitle = $('#dialogTitle');
@@ -143,33 +141,6 @@ function boot(root, host) {
       autostartToggle.checked = !!t.autostart;
       autostartToggle.disabled = offline || autostartPending;
     }
-  }
-
-  function renderOverall(state) {
-    const t = (state && state.transport) || {};
-    let cls = 'starting';
-    let text = t.message || 'Подключение…';
-    if (offline) {
-      cls = 'down';
-      text = 'Связь с панелью потеряна';
-    } else if (t.enabled === false || t.state === 'stopped') {
-      cls = 'stopped';
-      text = 'Транспорт остановлен';
-    } else if (t.state === 'up') {
-      cls = '';
-      text = 'Транспорт работает';
-    } else if (t.state === 'degraded') {
-      cls = 'degraded';
-      text = t.message || 'Транспорт работает с перебоями';
-    } else if (t.state === 'down') {
-      cls = 'down';
-      text = t.message || 'Транспорт недоступен';
-    } else if (t.state === 'starting') {
-      cls = 'starting';
-      text = t.message || 'Запуск транспорта';
-    }
-    overall.className = 'overall' + (cls ? ' ' + cls : '');
-    overallText.textContent = text;
   }
 
   function channelCard(kind, ch, state) {
@@ -343,7 +314,6 @@ function boot(root, host) {
   function render(state) {
     current = state;
     renderPower(state);
-    renderOverall(state);
     renderWarp(state);
     renderVless(state);
     renderConnection(state);
@@ -351,7 +321,6 @@ function boot(root, host) {
 
   function renderOffline() {
     renderPower(current);
-    renderOverall(current);
   }
 
   function handleWarpAction(action) {

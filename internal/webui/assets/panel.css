@@ -250,6 +250,16 @@ h1 {
   cursor: default;
 }
 .power-btn:disabled { cursor: default; }
+.power-btn .power-dot {
+  width: 9px;
+  height: 9px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 16%, transparent);
+}
+.power-btn.starting .power-dot,
+.power-btn.stopping .power-dot { display: none; }
 .power-btn .spinner {
   display: none;
   width: 14px;
