@@ -1,0 +1,6 @@
+{
+  "judge": "python3 packaging/release_judge.py --tag <tag> --sha <commit> --ci",
+  "stamps": "release-verdicts",
+  "repos": ["wolfram0108/WARP-transport"],
+  "max_age_hours": 24
+}
