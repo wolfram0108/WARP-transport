@@ -93,6 +93,7 @@ def main():
         targets = [
             ("x86_64", "amd64", ""),
             ("mipsel_24kc", "mipsle", "softfloat"),
+            ("aarch64_cortex-a53", "arm64", ""),
         ]
         built = {}
         for arch, goarch, gomips in targets:

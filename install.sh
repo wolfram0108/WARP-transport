@@ -5,7 +5,7 @@
 set -u
 
 REPO="${WARP_TRANSPORT_REPO:-https://github.com/wolfram0108/WARP-transport}"
-VERSION="0.2.6"
+VERSION="0.2.7"
 RELEASE_URL="${WARP_TRANSPORT_RELEASE_URL:-${REPO}/releases/download/v${VERSION}}"
 SB_VERSION="1.13.18-extended-2.6.5"
 MODE="${1:-install}"
@@ -28,7 +28,7 @@ case "$REL" in
 esac
 
 case "$ARCH" in
-  mipsel_24kc|x86_64) ;;
+  mipsel_24kc|x86_64|aarch64_cortex-a53) ;;
   *) die "для архитектуры $ARCH пакет warp-transport пока не собран" ;;
 esac
 
@@ -81,12 +81,30 @@ else
 fi
 
 AWG_BASE="https://github.com/Slava-Shchipunov/awg-openwrt/releases/download/v$REL"
+AWG_FILES=""
 for p in kmod-amneziawg amneziawg-tools; do
+  installed=0
+  if [ "$PM" = "opkg" ]; then
+    opkg list-installed 2>/dev/null | grep -q "^$p " && installed=1
+  else
+    apk info -e "$p" >/dev/null 2>&1 && installed=1
+  fi
+  if [ "$installed" = "1" ]; then
+    say "$p уже установлен — пропускаем"
+    continue
+  fi
   fetch "$AWG_BASE/${p}_v${REL}_${ARCH}_${TGT}.${EXT}" "$TMP/${p}.${EXT}" || die "не удалось скачать $p для ${REL}/${ARCH}/${TGT}"
+  AWG_FILES="$AWG_FILES $TMP/${p}.${EXT}"
 done
 
 SB_URL="https://github.com/shtorm-7/sing-box-extended/releases/download/v${SB_VERSION}/sing-box-extended_${SB_VERSION}_openwrt_${ARCH}.${EXT}"
-fetch "$SB_URL" "$TMP/sing-box-extended.${EXT}" || die "не удалось скачать sing-box-extended для ${ARCH}"
+SB_EXT=""
+if [ -x /usr/bin/sing-box ] && /usr/bin/sing-box version 2>/dev/null | grep -q -- '-extended'; then
+  say "используется установленный /usr/bin/sing-box"
+else
+  fetch "$SB_URL" "$TMP/sing-box-extended.${EXT}" || die "не удалось скачать sing-box-extended для ${ARCH}"
+  SB_EXT="$TMP/sing-box-extended.${EXT}"
+fi
 
 OUR_URL="${WARP_TRANSPORT_URL:-${RELEASE_URL}/warp-transport_${VERSION}_${ARCH}.${EXT}}"
 SUMS_URL="${WARP_TRANSPORT_SUMS_URL:-${RELEASE_URL}/SHA256SUMS}"
@@ -98,10 +116,14 @@ ACTUAL="$(sha256sum "$TMP/warp-transport.${EXT}" | awk '{print $1}')"
 [ "$EXPECTED" = "$ACTUAL" ] || die "контрольная сумма warp-transport не совпадает"
 
 if [ "$PM" = "opkg" ]; then
-  opkg install "$TMP/kmod-amneziawg.ipk" "$TMP/amneziawg-tools.ipk" "$TMP/sing-box-extended.ipk" >/tmp/wt-opkg-runtime.log 2>&1 || die "зависимости: $(tail -5 /tmp/wt-opkg-runtime.log | tr '\n' ' ')"
+  if [ -n "$AWG_FILES$SB_EXT" ]; then
+    opkg install $AWG_FILES $SB_EXT >/tmp/wt-opkg-runtime.log 2>&1 || die "зависимости: $(tail -5 /tmp/wt-opkg-runtime.log | tr '\n' ' ')"
+  fi
   opkg install "$TMP/warp-transport.ipk" >/tmp/wt-opkg-install.log 2>&1 || die "установка: $(tail -5 /tmp/wt-opkg-install.log | tr '\n' ' ')"
 else
-  apk add --allow-untrusted "$TMP/kmod-amneziawg.apk" "$TMP/amneziawg-tools.apk" "$TMP/sing-box-extended.apk" >/tmp/wt-apk-runtime.log 2>&1 || die "зависимости: $(tail -5 /tmp/wt-apk-runtime.log | tr '\n' ' ')"
+  if [ -n "$AWG_FILES$SB_EXT" ]; then
+    apk add --allow-untrusted $AWG_FILES $SB_EXT >/tmp/wt-apk-runtime.log 2>&1 || die "зависимости: $(tail -5 /tmp/wt-apk-runtime.log | tr '\n' ' ')"
+  fi
   apk add --allow-untrusted "$TMP/warp-transport.apk" >/tmp/wt-apk-install.log 2>&1 || die "установка: $(tail -5 /tmp/wt-apk-install.log | tr '\n' ' ')"
 fi
 

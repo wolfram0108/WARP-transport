@@ -54,7 +54,7 @@ exit 0
 """
 
 APK_DESCRIPTION = "WARP-транспорт: WARP-каналы и VLESS-туннели до VDS с интерфейсом LuCI"
-APK_DEPENDS = "amneziawg-tools ip-full kmod-amneziawg libc sing-box-extended"
+APK_DEPENDS = "amneziawg-tools ip-full kmod-amneziawg libc"
 
 
 def tar_gz(files):
@@ -230,7 +230,7 @@ def main():
     installed_size = max(1, sum(len(x[1]) for x in data_files) // 1024)
     control = f"""Package: warp-transport
 Version: {args.version}
-Depends: libc, ip-full, kmod-amneziawg, amneziawg-tools, sing-box-extended
+Depends: libc, ip-full, kmod-amneziawg, amneziawg-tools, sing-box
 Source: local
 Section: net
 Architecture: {args.arch}

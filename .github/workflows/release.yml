@@ -25,6 +25,10 @@ jobs:
             goarch: mipsle
             gomips: softfloat
             binary: warp-transportd-mipsel
+          - arch: aarch64_cortex-a53
+            goarch: arm64
+            gomips: ""
+            binary: warp-transportd-arm64
     steps:
       - uses: actions/checkout@v7
 
