@@ -239,6 +239,9 @@ func (d *Daemon) channelInfoLocked(slot string) *ChannelInfo {
 		} else {
 			ci.State = "down"
 		}
+		if d.enabled && !d.ifaceUp[slot] {
+			ci.State = "down"
+		}
 	}
 	if r, ok := d.channels[ep]; ok {
 		if r.LatencyMS > 0 {
@@ -284,6 +287,14 @@ func (d *Daemon) snapshotLocked() Snapshot {
 		}
 		if primarySlot != "" && d.probes[primarySlot] != nil {
 			vi.Healthy = d.probes[primarySlot][entry.ID]
+		}
+		if !vi.Healthy {
+			for _, slot := range []string{"a", "b"} {
+				if d.probes[slot] != nil && d.probes[slot][entry.ID] && d.ifaceUp[slot] {
+					vi.Healthy = true
+					break
+				}
+			}
 		}
 		s.Vless = append(s.Vless, vi)
 	}
@@ -374,6 +385,9 @@ func (d *Daemon) Run(ctx context.Context) {
 	d.cancel = cancel
 	d.mu.Unlock()
 	d.kernel.TeardownAll()
+	for _, slot := range []string{"a", "b"} {
+		d.kernel.ArmSlot(slot)
+	}
 	d.mu.Lock()
 	d.ifaceUp = map[string]bool{}
 	d.ifaceEndpoint = map[string]string{}
@@ -622,7 +636,7 @@ func (d *Daemon) reconcile(ctx context.Context) {
 			}
 			continue
 		}
-		if !up || curEp != ep {
+		if !up || curEp != ep || !d.kernel.SlotReady(slot) {
 			if err := d.kernel.SetupSlot(slot, ep); err != nil {
 				log.Printf("kernel setup %s (%s): %v", slot, ep, err)
 				d.mu.Lock()
@@ -717,6 +731,10 @@ func (d *Daemon) reconcile(ctx context.Context) {
 }
 
 func (d *Daemon) probeAll(ctx context.Context, ids []string) map[string]map[string]bool {
+	ready := map[string]bool{
+		"a": d.kernel.SlotReady("a"),
+		"b": d.kernel.SlotReady("b"),
+	}
 	type result struct {
 		slot, id string
 		ok       bool
@@ -728,6 +746,10 @@ func (d *Daemon) probeAll(ctx context.Context, ids []string) map[string]map[stri
 			go func(id, slot string) {
 				sem <- struct{}{}
 				defer func() { <-sem }()
+				if !ready[slot] {
+					ch <- result{slot: slot, id: id, ok: false}
+					return
+				}
 				tag := outboundTag(id, slot)
 				ch <- result{slot: slot, id: id, ok: clashDelay(ctx, tag)}
 			}(id, slot)
@@ -819,10 +841,15 @@ func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[s
 	}
 	threshold := d.failThreshold()
 	if d.state.Primary == "" {
-		d.health = "down"
-		d.healthMsg = "Нет основного WARP-канала"
+		if err := selectorSet(ctx, "block"); err != nil {
+			d.health = "degraded"
+			d.healthMsg = "Нет основного WARP-канала; не удалось включить блокировку: " + err.Error()
+		} else {
+			d.health = "down"
+			d.healthMsg = "Нет основного WARP-канала"
+		}
 		d.activeID = ""
-		d.activeTag = ""
+		d.activeTag = "block"
 		d.primaryFails = 0
 		d.activeFails = 0
 		d.recoverCount = 0
@@ -901,10 +928,15 @@ func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[s
 			return
 		}
 	}
+	if err := selectorSet(ctx, "block"); err != nil {
+		d.health = "degraded"
+		d.healthMsg = "Нет доступных выходов через WARP; не удалось включить блокировку: " + err.Error()
+	} else {
+		d.health = "down"
+		d.healthMsg = "Нет доступных выходов через WARP"
+	}
 	d.activeID = ""
-	d.activeTag = ""
-	d.health = "down"
-	d.healthMsg = "Нет доступных выходов через WARP"
+	d.activeTag = "block"
 	if d.state.Reserve == "" && d.state.Primary != "" && d.primaryFails >= threshold && (d.search == nil || !d.search.Searching) {
 		old := d.state.Primary
 		d.state.Primary = ""
@@ -945,6 +977,9 @@ func (d *Daemon) promoteReserveLocked(ctx context.Context, reason string) error 
 	}
 	if !d.slotOK[st.Reserve] {
 		return errors.New("резервный WARP-канал сейчас не отвечает")
+	}
+	if !d.kernel.SlotReady(st.Reserve) {
+		return errors.New("резервный WARP-канал не поднят в ядре")
 	}
 	newP := st.Reserve
 	oldP := st.Primary

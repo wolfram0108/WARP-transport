@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -21,8 +22,27 @@ import (
 
 var version = "dev"
 
+func parseMode(args []string) (string, error) {
+	if len(args) == 0 {
+		return "run", nil
+	}
+	if len(args) == 1 && (args[0] == "run" || args[0] == "version") {
+		return args[0], nil
+	}
+	return "", fmt.Errorf("usage: warp-transportd [run|version]")
+}
+
 func main() {
 	log.SetFlags(log.LstdFlags | log.LUTC)
+	mode, err := parseMode(os.Args[1:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if mode == "version" {
+		fmt.Println("warp-transportd " + version)
+		return
+	}
 	settings := store.LoadSettings()
 	if rot, err := logutil.New(store.LogPath, settings.LogMaxBytes, settings.LogKeep); err == nil {
 		defer rot.Close()
@@ -31,10 +51,14 @@ func main() {
 	} else {
 		log.SetOutput(os.Stderr)
 	}
-	if len(os.Args) > 1 && os.Args[1] == "version" {
-		fmt.Println("warp-transportd " + version)
-		return
+	// Bind the control port before touching kernel interfaces: a second copy
+	// must fail here without tearing down the running instance.
+	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", engine.DefaultPort))
+	if err != nil {
+		log.Printf("http: %v", err)
+		os.Exit(1)
 	}
+	defer ln.Close()
 	d, err := engine.New(version)
 	if err != nil {
 		log.Fatalf("init: %v", err)
@@ -58,7 +82,7 @@ func main() {
 		_ = srv.Shutdown(shutdownCtx)
 	}()
 	log.Printf("warp-transportd %s listening on :%d", version, engine.DefaultPort)
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Printf("http: %v", err)
 		stop()
 	}

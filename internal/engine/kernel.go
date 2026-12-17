@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,20 +62,107 @@ func (k *Kernel) awgBin() (string, error) {
 	return "", fmt.Errorf("не найдена утилита awg/amneziawg")
 }
 
+func (k *Kernel) ensureRule(slot string) error {
+	_, table, mark, pref, err := slotParams(slot)
+	if err != nil {
+		return err
+	}
+	out, _ := k.ip("rule", "show")
+	if hasSlotRule(out, mark, table) {
+		return nil
+	}
+	if out, err := k.ip("rule", "add", "fwmark", mark, "lookup", table, "pref", pref); err != nil {
+		if again, _ := k.ip("rule", "show"); hasSlotRule(again, mark, table) {
+			return nil
+		}
+		return fmt.Errorf("правило %s: %v (%s)", pref, err, out)
+	}
+	return nil
+}
+
+func (k *Kernel) ensureGuard(slot string) error {
+	_, table, _, _, err := slotParams(slot)
+	if err != nil {
+		return err
+	}
+	if out, err := k.ip("route", "replace", "unreachable", "default", "metric", "1000", "table", table); err != nil {
+		return fmt.Errorf("заглушка таблицы %s: %v (%s)", table, err, out)
+	}
+	return nil
+}
+
+func (k *Kernel) ArmSlot(slot string) {
+	if _, _, _, _, err := slotParams(slot); err != nil {
+		return
+	}
+	if err := k.ensureRule(slot); err != nil {
+		log.Printf("kernel rule %s: %v", slot, err)
+	}
+	if err := k.ensureGuard(slot); err != nil {
+		log.Printf("kernel guard %s: %v", slot, err)
+	}
+}
+
+func hasSlotRule(out, mark, table string) bool {
+	return strings.Contains(out, "fwmark "+mark+" lookup "+table)
+}
+
+func hasSlotRoute(out, iface string) bool {
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "default ") && strings.Contains(line, "dev "+iface+" ") && !strings.HasPrefix(line, "unreachable") {
+			return true
+		}
+	}
+	return false
+}
+
+func (k *Kernel) SlotReady(slot string) bool {
+	iface, table, mark, _, err := slotParams(slot)
+	if err != nil {
+		return false
+	}
+	if _, err := os.Stat("/sys/class/net/" + iface); err != nil {
+		return false
+	}
+	rules, err := k.ip("rule", "show")
+	if err != nil || !hasSlotRule(rules, mark, table) {
+		return false
+	}
+	routes, err := k.ip("route", "show", "table", table)
+	if err != nil || !hasSlotRoute(routes, iface) {
+		return false
+	}
+	return true
+}
+
+// TeardownSlot removes the tunnel but keeps the mark rule and an unreachable
+// route in place so marked traffic can never fall through to the main table.
 func (k *Kernel) TeardownSlot(slot string) {
-	iface, table, _, pref, err := slotParams(slot)
+	iface, _, _, _, err := slotParams(slot)
 	if err != nil {
 		return
 	}
-	_, _ = k.ip("rule", "del", "pref", pref)
-	_, _ = k.ip("route", "flush", "table", table)
+	k.ArmSlot(slot)
 	_, _ = k.ip("link", "del", "dev", iface)
+	if err := k.ensureGuard(slot); err != nil {
+		log.Printf("kernel guard %s: %v", slot, err)
+	}
 	_ = os.Remove(filepath.Join(store.RunDir, "awg-"+slot+".conf"))
 }
 
+// TeardownAll removes rules, guarded tables and interfaces for a clean stop.
 func (k *Kernel) TeardownAll() {
-	k.TeardownSlot("a")
-	k.TeardownSlot("b")
+	for _, slot := range []string{"a", "b"} {
+		iface, table, _, pref, err := slotParams(slot)
+		if err != nil {
+			continue
+		}
+		_, _ = k.ip("rule", "del", "pref", pref)
+		_, _ = k.ip("route", "flush", "table", table)
+		_, _ = k.ip("link", "del", "dev", iface)
+		_ = os.Remove(filepath.Join(store.RunDir, "awg-"+slot+".conf"))
+	}
 }
 
 func (k *Kernel) SetupSlot(slot, endpoint string) error {
@@ -131,10 +219,13 @@ func (k *Kernel) SetupSlot(slot, endpoint string) error {
 	if out, err := command(awg, "setconf", iface, confPath); err != nil {
 		return fail("настройка "+iface, err, out)
 	}
-	if out, err := k.ip("route", "replace", "default", "dev", iface, "src", addr4src, "table", table); err != nil {
+	if out, err := k.ip("route", "replace", "default", "dev", iface, "src", addr4src, "metric", "100", "table", table); err != nil {
 		return fail("маршрут "+table, err, out)
 	}
 	if out, err := k.ip("rule", "add", "fwmark", mark, "lookup", table, "pref", pref); err != nil {
+		if rules, _ := k.ip("rule", "show"); hasSlotRule(rules, mark, table) {
+			return nil
+		}
 		return fail("правило "+pref, err, out)
 	}
 	return nil

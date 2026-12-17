@@ -37,6 +37,7 @@ func renderConfig(st *model.State, s store.Settings) ([]byte, error) {
 	}
 	outbounds := []any{
 		map[string]any{"type": "direct", "tag": "direct"},
+		map[string]any{"type": "block", "tag": "block"},
 		map[string]any{"type": "direct", "tag": "dns-warp-a", "routing_mark": routeMarkA},
 		map[string]any{"type": "direct", "tag": "dns-warp-b", "routing_mark": routeMarkB},
 	}
@@ -56,9 +57,10 @@ func renderConfig(st *model.State, s store.Settings) ([]byte, error) {
 			tags = append(tags, tag)
 		}
 	}
+	selectorOutbounds := append(append([]string(nil), tags...), "block")
 	outbounds = append(outbounds, map[string]any{
-		"type": "selector", "tag": "auto", "outbounds": tags,
-		"default": tags[0], "interrupt_exist_connections": false,
+		"type": "selector", "tag": "auto", "outbounds": selectorOutbounds,
+		"default": "block", "interrupt_exist_connections": false,
 	})
 	primary := st.Primary
 	if primary != "a" && primary != "b" {
