@@ -26,9 +26,9 @@ jobs:
             gomips: softfloat
             binary: warp-transportd-mipsel
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: false
@@ -81,7 +81,7 @@ jobs:
             --sing-box-binary build/no-sing-box
 
       - name: Cache OpenWrt apk tool
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/wt-sdk
           key: openwrt-sdk-25.12.6-apk-tools-3.0.5
@@ -139,7 +139,7 @@ jobs:
             "build/assets/warp-transport_${VERSION}_${{ matrix.arch }}.apk" | grep -q "user: root"
 
       - name: Upload packages
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: warp-transport-${{ matrix.arch }}
           path: |
@@ -155,7 +155,7 @@ jobs:
       contents: write
     steps:
       - name: Download packages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
