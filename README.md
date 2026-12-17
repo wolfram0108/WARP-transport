@@ -38,7 +38,7 @@ wget -qO- https://raw.githubusercontent.com/wolfram0108/WARP-transport/master/in
 
 ### Вкладка «WARP»
 
-![Вкладка WARP](assets/warp-tab.png)
+![Вкладка WARP](assets/warp-tab-masked.png)
 
 Показывает основной и резервный WARP-каналы: состояние, эндпоинт, задержку, скорость в Мбит/с и время проверки.
 
