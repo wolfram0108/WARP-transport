@@ -179,7 +179,7 @@ func New(appVersion string) (*Daemon, error) {
 	d := &Daemon{
 		appVersion: appVersion,
 		state:      st, settings: store.LoadSettings(), warp: warp,
-		endpoints: store.ReadEndpoints(), channels: store.LoadChannels(),
+		endpoints: store.ReadEndpoints(), channels: map[string]model.ChannelResult{},
 		probes: map[string]map[string]bool{}, slotOK: map[string]bool{},
 		telemetryTried: map[string]time.Time{},
 		health:         "starting", healthMsg: "Запуск транспорта",
@@ -197,6 +197,11 @@ func (d *Daemon) signalWake() {
 	case d.wake <- struct{}{}:
 	default:
 	}
+}
+
+func (d *Daemon) resetTelemetryLocked() {
+	d.channels = map[string]model.ChannelResult{}
+	d.telemetryTried = map[string]time.Time{}
 }
 
 func (d *Daemon) versionString() string {
@@ -389,6 +394,7 @@ func (d *Daemon) Run(ctx context.Context) {
 		d.kernel.ArmSlot(slot)
 	}
 	d.mu.Lock()
+	d.resetTelemetryLocked()
 	d.ifaceUp = map[string]bool{}
 	d.ifaceEndpoint = map[string]string{}
 	d.health = "starting"
@@ -532,6 +538,7 @@ func (d *Daemon) StartTransport() error {
 	d.activeFails = 0
 	d.recoverCount = 0
 	d.reserveFail = 0
+	d.resetTelemetryLocked()
 	d.mu.Unlock()
 	d.opMu.Unlock()
 	d.signalWake()
