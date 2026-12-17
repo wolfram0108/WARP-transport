@@ -58,7 +58,7 @@ wget -qO- https://raw.githubusercontent.com/wolfram0108/WARP-transport/master/in
 
 ### Вкладка «Тоннели»
 
-![Вкладка Тоннели](assets/vless-tunnels.png)
+![Вкладка Тоннели](assets/vless-tunnels-masked.png)
 
 Содержит упорядоченный список VLESS-ссылок.
 
