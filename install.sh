@@ -4,8 +4,9 @@
 # Remove: wget -qO- .../install.sh | sh -s -- remove
 set -u
 
-REPO_RAW="${WARP_TRANSPORT_RAW:-https://raw.githubusercontent.com/wolfram0108/WARP-transport/master}"
-VERSION="0.2.5"
+REPO="${WARP_TRANSPORT_REPO:-https://github.com/wolfram0108/WARP-transport}"
+VERSION="0.2.6"
+RELEASE_URL="${WARP_TRANSPORT_RELEASE_URL:-${REPO}/releases/download/v${VERSION}}"
 SB_VERSION="1.13.18-extended-2.6.5"
 MODE="${1:-install}"
 
@@ -21,8 +22,8 @@ TGT="$(printf '%s' "${DISTRIB_TARGET:-}" | tr '/' '_')"
 [ -n "$REL" ] && [ -n "$ARCH" ] && [ -n "$TGT" ] || die "не удалось определить версию/архитектуру OpenWrt"
 
 case "$REL" in
-  24.10*) PM=opkg; EXT=ipk; OUR_DIR=opkg ;;
-  25.12*) PM=apk; EXT=apk; OUR_DIR=apk ;;
+  24.10*) PM=opkg; EXT=ipk ;;
+  25.12*) PM=apk; EXT=apk ;;
   *) die "поддерживаются OpenWrt 24.10 и 25.12, обнаружено $REL" ;;
 esac
 
@@ -47,13 +48,20 @@ fi
 
 fetch() {
   url="$1"; out="$2"
-  if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --connect-timeout 15 --max-time 180 -o "$out" "$url"
-  elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$out" "$url"
-  else
-    return 1
-  fi
+  attempt=1
+  while [ "$attempt" -le 3 ]; do
+    rm -f "$out"
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsSL --connect-timeout 15 --max-time 180 -o "$out" "$url" && return 0
+    elif command -v wget >/dev/null 2>&1; then
+      wget -qO "$out" "$url" && return 0
+    else
+      return 1
+    fi
+    [ "$attempt" -lt 3 ] && sleep 2
+    attempt=$((attempt + 1))
+  done
+  return 1
 }
 
 TMP="$(mktemp -d /tmp/wt-install.XXXXXX 2>/dev/null || echo /tmp/wt-install-$$)"
@@ -80,8 +88,14 @@ done
 SB_URL="https://github.com/shtorm-7/sing-box-extended/releases/download/v${SB_VERSION}/sing-box-extended_${SB_VERSION}_openwrt_${ARCH}.${EXT}"
 fetch "$SB_URL" "$TMP/sing-box-extended.${EXT}" || die "не удалось скачать sing-box-extended для ${ARCH}"
 
-OUR_URL="$REPO_RAW/dist/${OUR_DIR}/${ARCH}/warp-transport_${VERSION}_${ARCH}.${EXT}"
+OUR_URL="${WARP_TRANSPORT_URL:-${RELEASE_URL}/warp-transport_${VERSION}_${ARCH}.${EXT}}"
+SUMS_URL="${WARP_TRANSPORT_SUMS_URL:-${RELEASE_URL}/SHA256SUMS}"
 fetch "$OUR_URL" "$TMP/warp-transport.${EXT}" || die "не удалось скачать пакет warp-transport: $OUR_URL"
+fetch "$SUMS_URL" "$TMP/SHA256SUMS" || die "не удалось скачать SHA256SUMS: $SUMS_URL"
+EXPECTED="$(awk -v f="warp-transport_${VERSION}_${ARCH}.${EXT}" '$2==f {print $1; exit}' "$TMP/SHA256SUMS")"
+ACTUAL="$(sha256sum "$TMP/warp-transport.${EXT}" | awk '{print $1}')"
+[ -n "$EXPECTED" ] || die "в SHA256SUMS нет пакета warp-transport_${VERSION}_${ARCH}.${EXT}"
+[ "$EXPECTED" = "$ACTUAL" ] || die "контрольная сумма warp-transport не совпадает"
 
 if [ "$PM" = "opkg" ]; then
   opkg install "$TMP/kmod-amneziawg.ipk" "$TMP/amneziawg-tools.ipk" "$TMP/sing-box-extended.ipk" >/tmp/wt-opkg-runtime.log 2>&1 || die "зависимости: $(tail -5 /tmp/wt-opkg-runtime.log | tr '\n' ' ')"

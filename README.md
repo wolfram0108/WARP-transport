@@ -91,20 +91,26 @@ wget -qO- https://raw.githubusercontent.com/wolfram0108/WARP-transport/master/in
 
 ## Сборка
 
-Требуется Go и Python 3. Из каталога проекта:
+Релизные пакеты `.ipk` (OpenWrt 24.10) и `.apk` (OpenWrt 25.12) для `x86_64` и `mipsel_24kc` собираются автоматически в GitHub Actions при пуше тега `vX.Y.Z` и публикуются в GitHub Releases вместе с `SHA256SUMS`. Установщик `install.sh` скачивает пакет из релиза и проверяет контрольную сумму.
+
+Локальная сборка требует Go, Python 3 и `apk-tools` 3 из OpenWrt SDK 25.12 для `.apk`. Из каталога проекта:
 
 ```powershell
 $env:GOOS='linux'; $env:GOARCH='mipsle'; $env:GOMIPS='softfloat'; $env:CGO_ENABLED='0'
-go build -trimpath -ldflags '-s -w -X main.version=0.2.5' -o build/warp-transportd-mipsel ./cmd/warp-transportd
-python packaging/build_repo.py --binary build/warp-transportd-mipsel --version 0.2.5 --arch mipsel_24kc
+go build -trimpath -ldflags '-s -w -X main.version=0.2.6' -o build/warp-transportd-mipsel ./cmd/warp-transportd
+python packaging/build_repo.py --binary build/warp-transportd-mipsel --version 0.2.6 --arch mipsel_24kc --out dist/opkg/mipsel_24kc
 ```
 
 Для x86_64:
 
 ```powershell
 $env:GOOS='linux'; $env:GOARCH='amd64'; $env:CGO_ENABLED='0'
-go build -trimpath -ldflags '-s -w -X main.version=0.2.5' -o build/warp-transportd-amd64 ./cmd/warp-transportd
-python packaging/build_repo.py --binary build/warp-transportd-amd64 --version 0.2.5 --arch x86_64 --out dist/opkg/x86_64 --sing-box-binary Z:\nonexistent
+go build -trimpath -ldflags '-s -w -X main.version=0.2.6' -o build/warp-transportd-amd64 ./cmd/warp-transportd
+python packaging/build_repo.py --binary build/warp-transportd-amd64 --version 0.2.6 --arch x86_64 --out dist/opkg/x86_64 --sing-box-binary build/no-sing-box
 ```
 
-Пакеты `.ipk` и локальные индексы `Packages`/`Packages.gz` собираются скриптом `packaging/build_repo.py`. Пакеты `.apk` для OpenWrt 25.12 собираются утилитой `apk mkpkg` из OpenWrt SDK; готовые пакеты и индексы лежат в `dist/apk/`. Установщик `install.sh` берёт нужный пакет из `dist/` по версии OpenWrt и архитектуре.
+Пакет `.apk` собирается тем же скриптом с `--format apk` и `--apk-tool /path/to/openwrt-sdk/staging_dir/host/bin/apk`:
+
+```powershell
+python packaging/build_repo.py --binary build/warp-transportd-amd64 --version 0.2.6 --arch x86_64 --format apk --apk-tool /path/to/openwrt-sdk/staging_dir/host/bin/apk --out dist/apk/x86_64
+```

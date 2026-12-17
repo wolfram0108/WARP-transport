@@ -1,0 +1,185 @@
+name: Build packages
+
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            goarch: amd64
+            gomips: ""
+            binary: warp-transportd-amd64
+          - arch: mipsel_24kc
+            goarch: mipsle
+            gomips: softfloat
+            binary: warp-transportd-mipsel
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          script_version="$(sed -n 's/^VERSION="\([^"]*\)"$/\1/p' install.sh | head -n1)"
+          if [[ -z "${script_version}" ]]; then
+            echo "VERSION not found in install.sh" >&2
+            exit 1
+          fi
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            if [[ "${version}" != "${script_version}" ]]; then
+              echo "Tag version ${version} does not match install.sh VERSION ${script_version}" >&2
+              exit 1
+            fi
+          else
+            version="${script_version}"
+          fi
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Build binary
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/assets
+          export CGO_ENABLED=0 GOOS=linux GOARCH=${{ matrix.goarch }}
+          if [[ -n "${{ matrix.gomips }}" ]]; then
+            export GOMIPS=${{ matrix.gomips }}
+          fi
+          go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o "build/${{ matrix.binary }}" ./cmd/warp-transportd
+
+      - name: Build ipk
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 packaging/build_repo.py \
+            --binary "build/${{ matrix.binary }}" \
+            --version "${VERSION}" \
+            --arch "${{ matrix.arch }}" \
+            --out build/assets \
+            --sing-box-binary build/no-sing-box
+
+      - name: Cache OpenWrt apk tool
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/wt-sdk
+          key: openwrt-sdk-25.12.6-apk-tools-3.0.5
+
+      - name: Prepare OpenWrt apk tool
+        shell: bash
+        run: |
+          set -euo pipefail
+          dest="${HOME}/.cache/wt-sdk"
+          if [[ -x "${dest}/staging_dir/host/bin/apk" ]]; then
+            "${dest}/staging_dir/host/bin/apk" --version
+            exit 0
+          fi
+          sdk="openwrt-sdk-25.12.6-x86-64_gcc-14.3.0_musl.Linux-x86_64"
+          url="https://downloads.openwrt.org/releases/25.12.6/targets/x86/64/${sdk}.tar.zst"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "${tmp}"' EXIT
+          curl -fsSL --retry 3 -o "${tmp}/sdk.tar.zst" "${url}"
+          rm -rf "${dest}"
+          mkdir -p "${dest}"
+          tar --zstd -xf "${tmp}/sdk.tar.zst" -C "${dest}" --strip-components=1 \
+            "${sdk}/staging_dir/host/bin/apk" \
+            "${sdk}/staging_dir/host/bin/.apk.bin" \
+            "${sdk}/staging_dir/host/lib/ld-linux-x86-64.so.2" \
+            "${sdk}/staging_dir/host/lib/runas.so" \
+            "${sdk}/staging_dir/host/lib/libc.so.6" \
+            "${sdk}/staging_dir/host/lib/libpthread.so.0"
+          "${dest}/staging_dir/host/bin/apk" --version
+
+      - name: Build apk
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          sudo python3 packaging/build_repo.py \
+            --binary "build/${{ matrix.binary }}" \
+            --version "${VERSION}" \
+            --arch "${{ matrix.arch }}" \
+            --format apk \
+            --apk-tool "${HOME}/.cache/wt-sdk/staging_dir/host/bin/apk" \
+            --out build/assets
+          sudo chown -R "$(id -u):$(id -g)" build/assets
+
+      - name: Verify packages
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          ls -lh build/assets
+          test -s "build/assets/warp-transport_${VERSION}_${{ matrix.arch }}.ipk"
+          test -s "build/assets/warp-transport_${VERSION}_${{ matrix.arch }}.apk"
+          "${HOME}/.cache/wt-sdk/staging_dir/host/bin/apk" adbdump \
+            "build/assets/warp-transport_${VERSION}_${{ matrix.arch }}.apk" | grep -q "user: root"
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: warp-transport-${{ matrix.arch }}
+          path: |
+            build/assets/warp-transport_*.ipk
+            build/assets/warp-transport_*.apk
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          ls -lh
+          sha256sum *.ipk *.apk > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+          else
+            gh release create "${TAG}" release-assets/* \
+              --title "WARP-transport ${TAG#v}" \
+              --generate-notes
+          fi

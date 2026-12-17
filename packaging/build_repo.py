@@ -5,7 +5,10 @@ import gzip
 import hashlib
 import io
 import os
+import shutil
+import subprocess
 import tarfile
+import tempfile
 import glob
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -42,6 +45,16 @@ rm -rf /tmp/luci-modulecache /tmp/luci-indexcache*
 [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1 || true
 exit 0
 """
+
+APK_PRERM = """#!/bin/sh
+[ -n "${IPKG_INSTROOT:-}" ] && exit 0
+/etc/init.d/warp-transport stop >/dev/null 2>&1 || true
+/etc/init.d/warp-transport disable >/dev/null 2>&1 || true
+exit 0
+"""
+
+APK_DESCRIPTION = "WARP-транспорт: WARP-каналы и VLESS-туннели до VDS с интерфейсом LuCI"
+APK_DEPENDS = "amneziawg-tools ip-full kmod-amneziawg libc sing-box-extended"
 
 
 def tar_gz(files):
@@ -132,28 +145,88 @@ def write_index(outdir):
         gz.write(packages.encode("utf-8"))
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--binary", required=True)
-    ap.add_argument("--version", default="0.2.0")
-    ap.add_argument("--arch", default="mipsel_24kc")
-    ap.add_argument("--out", default=os.path.join(ROOT, "dist", "opkg", "mipsel_24kc"))
-    ap.add_argument("--sing-box-binary", default=os.path.join(ROOT, "build", "sing-box-mipsel"))
-    ap.add_argument("--sing-box-version", default="1.13.18-extended-2.6.5")
-    args = ap.parse_args()
-    os.makedirs(args.out, exist_ok=True)
-    for stale in glob.glob(os.path.join(args.out, "warp-transport_*.ipk")):
-        os.remove(stale)
-    if os.path.isfile(args.sing_box_binary):
-        build_singbox_pkg(args.out, args.sing_box_binary, args.sing_box_version, args.arch)
-    binary = read(args.binary)
-    data_files = [
+def warp_data_files(binary_path):
+    binary = read(binary_path)
+    return [
         ("usr/bin/warp-transportd", binary, 0o755),
         ("etc/init.d/warp-transport", read(os.path.join(ROOT, "router", "warp-transport.init")), 0o755),
         ("usr/share/luci/menu.d/luci-app-warp-transport.json", read(os.path.join(ROOT, "luci", "menu.json")), 0o644),
         ("usr/share/rpcd/acl.d/luci-app-warp-transport.json", read(os.path.join(ROOT, "luci", "acl.json")), 0o644),
         ("www/luci-static/resources/view/warp-transport/main.js", read(os.path.join(ROOT, "luci", "main.js")), 0o644),
     ]
+
+
+def build_apk(outdir, data_files, version, arch, apk_tool):
+    root = tempfile.mkdtemp(prefix="wt-apk-files-")
+    os.chmod(root, 0o755)
+    scripts = tempfile.mkdtemp(prefix="wt-apk-scripts-")
+    try:
+        for name, data, mode in data_files:
+            path = os.path.join(root, name)
+            os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(data)
+            os.chmod(path, mode)
+        postinst = os.path.join(scripts, "post-install")
+        prerm = os.path.join(scripts, "pre-deinstall")
+        with open(postinst, "w", encoding="utf-8", newline="\n") as f:
+            f.write(POSTINST)
+        with open(prerm, "w", encoding="utf-8", newline="\n") as f:
+            f.write(APK_PRERM)
+        os.chmod(postinst, 0o755)
+        os.chmod(prerm, 0o755)
+        filename = f"warp-transport_{version}_{arch}.apk"
+        output = os.path.join(outdir, filename)
+        cmd = [
+            apk_tool, "mkpkg",
+            "--info", "name:warp-transport",
+            "--info", f"version:{version}-r1",
+            "--info", f"description:{APK_DESCRIPTION}",
+            "--info", f"arch:{arch}",
+            "--info", "license:MIT",
+            "--info", "origin:local",
+            "--info", "url:https://github.com/wolfram0108/WARP-transport",
+            "--info", "maintainer:wolfram0108",
+            "--info", f"depends:{APK_DEPENDS}",
+            "--script", f"post-install:{postinst}",
+            "--script", f"pre-deinstall:{prerm}",
+            "--script", f"post-upgrade:{postinst}",
+            "--files", root,
+            "--output", output,
+        ]
+        subprocess.run(cmd, check=True)
+        return filename
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+        shutil.rmtree(scripts, ignore_errors=True)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--binary", required=True)
+    ap.add_argument("--version", default="0.2.0")
+    ap.add_argument("--arch", default="mipsel_24kc")
+    ap.add_argument("--format", choices=("ipk", "apk"), default="ipk")
+    ap.add_argument("--out", default=None)
+    ap.add_argument("--sing-box-binary", default=os.path.join(ROOT, "build", "sing-box-mipsel"))
+    ap.add_argument("--sing-box-version", default="1.13.18-extended-2.6.5")
+    ap.add_argument("--apk-tool", default="apk")
+    args = ap.parse_args()
+    if args.out is None:
+        subdir = "opkg" if args.format == "ipk" else "apk"
+        args.out = os.path.join(ROOT, "dist", subdir, args.arch)
+    os.makedirs(args.out, exist_ok=True)
+    data_files = warp_data_files(args.binary)
+    if args.format == "apk":
+        for stale in glob.glob(os.path.join(args.out, "warp-transport_*.apk")):
+            os.remove(stale)
+        filename = build_apk(args.out, data_files, args.version, args.arch, args.apk_tool)
+        print(os.path.join(args.out, filename))
+        return
+    for stale in glob.glob(os.path.join(args.out, "warp-transport_*.ipk")):
+        os.remove(stale)
+    if os.path.isfile(args.sing_box_binary):
+        build_singbox_pkg(args.out, args.sing_box_binary, args.sing_box_version, args.arch)
     installed_size = max(1, sum(len(x[1]) for x in data_files) // 1024)
     control = f"""Package: warp-transport
 Version: {args.version}
