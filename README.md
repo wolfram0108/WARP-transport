@@ -99,20 +99,20 @@ wget -qO- https://raw.githubusercontent.com/wolfram0108/WARP-transport/master/in
 
 ```powershell
 $env:GOOS='linux'; $env:GOARCH='mipsle'; $env:GOMIPS='softfloat'; $env:CGO_ENABLED='0'
-go build -trimpath -ldflags '-s -w -X main.version=0.2.7' -o build/warp-transportd-mipsel ./cmd/warp-transportd
-python packaging/build_repo.py --binary build/warp-transportd-mipsel --version 0.2.7 --arch mipsel_24kc --out dist/opkg/mipsel_24kc
+go build -trimpath -ldflags '-s -w -X main.version=1.0' -o build/warp-transportd-mipsel ./cmd/warp-transportd
+python packaging/build_repo.py --binary build/warp-transportd-mipsel --version 1.0 --arch mipsel_24kc --out dist/opkg/mipsel_24kc
 ```
 
 Для x86_64:
 
 ```powershell
 $env:GOOS='linux'; $env:GOARCH='amd64'; $env:CGO_ENABLED='0'
-go build -trimpath -ldflags '-s -w -X main.version=0.2.7' -o build/warp-transportd-amd64 ./cmd/warp-transportd
-python packaging/build_repo.py --binary build/warp-transportd-amd64 --version 0.2.7 --arch x86_64 --out dist/opkg/x86_64 --sing-box-binary build/no-sing-box
+go build -trimpath -ldflags '-s -w -X main.version=1.0' -o build/warp-transportd-amd64 ./cmd/warp-transportd
+python packaging/build_repo.py --binary build/warp-transportd-amd64 --version 1.0 --arch x86_64 --out dist/opkg/x86_64 --sing-box-binary build/no-sing-box
 ```
 
 Пакет `.apk` собирается тем же скриптом с `--format apk` и `--apk-tool /path/to/openwrt-sdk/staging_dir/host/bin/apk`:
 
 ```powershell
-python packaging/build_repo.py --binary build/warp-transportd-amd64 --version 0.2.7 --arch x86_64 --format apk --apk-tool /path/to/openwrt-sdk/staging_dir/host/bin/apk --out dist/apk/x86_64
+python packaging/build_repo.py --binary build/warp-transportd-amd64 --version 1.0 --arch x86_64 --format apk --apk-tool /path/to/openwrt-sdk/staging_dir/host/bin/apk --out dist/apk/x86_64
 ```

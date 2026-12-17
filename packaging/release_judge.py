@@ -36,8 +36,8 @@ def main():
     args = ap.parse_args()
 
     blockers = []
-    if not re.fullmatch(r"v\d+\.\d+\.\d+", args.tag):
-        blockers.append("tag must have the form vX.Y.Z")
+    if not re.fullmatch(r"v\d+(?:\.\d+)+", args.tag):
+        blockers.append("tag must have the form vX.Y or vX.Y.Z")
     version = args.tag[1:]
 
     code, head = run(["git", "rev-parse", "HEAD"])
