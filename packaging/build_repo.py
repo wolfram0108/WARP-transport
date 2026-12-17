@@ -230,7 +230,7 @@ def main():
     installed_size = max(1, sum(len(x[1]) for x in data_files) // 1024)
     control = f"""Package: warp-transport
 Version: {args.version}
-Depends: libc, ip-full, kmod-amneziawg, amneziawg-tools, sing-box
+Depends: libc, ip-full, kmod-amneziawg, amneziawg-tools
 Source: local
 Section: net
 Architecture: {args.arch}

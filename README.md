@@ -20,7 +20,7 @@ WARP-транспорт — служба для роутеров OpenWrt, кот
 wget -qO- https://raw.githubusercontent.com/wolfram0108/WARP-transport/master/install.sh | sh
 ```
 
-Скрипт сам определяет версию OpenWrt, архитектуру и target, устанавливает недостающие зависимости, `warp-transport`, при необходимости `sing-box-extended` и AmneziaWG, после чего запускает службу. Уже установленный `sing-box` с поддержкой AmneziaWG используется повторно.
+Скрипт сам определяет версию OpenWrt, архитектуру и target, устанавливает недостающие зависимости, `warp-transport` и AmneziaWG, после чего запускает службу. Уже установленный `/usr/bin/sing-box` используется повторно, если это `sing-box-extended` версии не ниже `1.13.14-extended-2.5.2`; второй `sing-box` не устанавливается. `sing-box-extended` скачивается только при отсутствии `/usr/bin/sing-box`.
 
 Повторный запуск этой же команды обновляет приложение до актуальной версии из репозитория.
 

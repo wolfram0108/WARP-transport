@@ -13,6 +13,27 @@ MODE="${1:-install}"
 say() { echo "warp-transport: $*"; }
 die() { echo "warp-transport: ОШИБКА: $*" >&2; exit 1; }
 
+ver_ge() {
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    na=split(a,x,"."); nb=split(b,y,".");
+    for (i=1; i<=3; i++) {
+      if ((x[i]+0) > (y[i]+0)) exit 0;
+      if ((x[i]+0) < (y[i]+0)) exit 1;
+    }
+    exit 0;
+  }'
+}
+
+singbox_supported() {
+  case "$1" in
+    *-extended-*) ;;
+    *) return 1 ;;
+  esac
+  base="${1%%-extended-*}"
+  ext="${1#*-extended-}"
+  ver_ge "$base" "1.13.14" && ver_ge "$ext" "2.5.2"
+}
+
 [ "$(id -u)" = "0" ] || die "запустите от root"
 [ -f /etc/openwrt_release ] || die "поддерживается только OpenWrt"
 . /etc/openwrt_release
@@ -99,8 +120,10 @@ done
 
 SB_URL="https://github.com/shtorm-7/sing-box-extended/releases/download/v${SB_VERSION}/sing-box-extended_${SB_VERSION}_openwrt_${ARCH}.${EXT}"
 SB_EXT=""
-if [ -x /usr/bin/sing-box ] && /usr/bin/sing-box version 2>/dev/null | grep -q -- '-extended'; then
-  say "используется установленный /usr/bin/sing-box"
+if [ -x /usr/bin/sing-box ]; then
+  SB_VER="$(/usr/bin/sing-box version 2>/dev/null | sed -n '1s/^sing-box version //p')"
+  singbox_supported "$SB_VER" || die "установленный /usr/bin/sing-box ${SB_VER:-unknown} не поддерживается; нужен sing-box-extended >= 1.13.14-extended-2.5.2; второй sing-box не устанавливается"
+  say "используется установленный /usr/bin/sing-box $SB_VER"
 else
   fetch "$SB_URL" "$TMP/sing-box-extended.${EXT}" || die "не удалось скачать sing-box-extended для ${ARCH}"
   SB_EXT="$TMP/sing-box-extended.${EXT}"
