@@ -74,6 +74,9 @@ type ConnectionInfo struct {
 	ProxyType    string `json:"proxy_type"`
 	ProxyURL     string `json:"proxy_url"`
 	ProxyAddress string `json:"proxy_address"`
+	DNSType      string `json:"dns_type"`
+	DNSAddress   string `json:"dns_address"`
+	DNSPort      int    `json:"dns_port"`
 	Raw          string `json:"raw"`
 }
 
@@ -216,9 +219,11 @@ func (d *Daemon) versionString() string {
 func (d *Daemon) connectionLocked() ConnectionInfo {
 	s := d.settings
 	proxy := fmt.Sprintf("socks5://127.0.0.1:%d", s.ProxyPort)
-	raw := fmt.Sprintf("PROXY_TYPE=socks5\nPROXY_URL=%s", proxy)
+	raw := fmt.Sprintf("PROXY_TYPE=socks5\nPROXY_URL=%s\nDNS_TYPE=udp\nDNS_ADDRESS=%s\nDNS_PORT=%d",
+		proxy, s.DNSListen, s.DNSListenPort)
 	return ConnectionInfo{
 		ProxyType: "socks5", ProxyURL: proxy, ProxyAddress: proxy,
+		DNSType: "udp", DNSAddress: s.DNSListen, DNSPort: s.DNSListenPort,
 		Raw: raw,
 	}
 }

@@ -64,6 +64,12 @@ func renderConfig(st *model.State, s store.Settings) ([]byte, error) {
 		"log": map[string]any{"level": "warn"},
 		"inbounds": []any{
 			map[string]any{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": s.ProxyPort},
+			// UDP DNS goes through the active VLESS outbound to the VDS resolver.
+			map[string]any{
+				"type": "direct", "tag": "dns-in",
+				"listen": s.DNSListen, "listen_port": s.DNSListenPort,
+				"network": "udp", "override_address": "127.0.0.53", "override_port": 53,
+			},
 		},
 		"outbounds": outbounds,
 		"route": map[string]any{

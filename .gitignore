@@ -1,6 +1,7 @@
 build/
 dist/
 release-verdicts/
+design/
 __pycache__/
 *.pyc
 *.tmp

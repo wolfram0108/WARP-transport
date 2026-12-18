@@ -68,11 +68,21 @@ func TestRenderConfigDefaultsToBlock(t *testing.T) {
 	if _, ok := doc["dns"]; ok {
 		t.Fatalf("DNS section must not be rendered: %s", raw)
 	}
-	if len(cfg.Inbounds) != 1 || cfg.Inbounds[0]["tag"] != "mixed-in" || cfg.Inbounds[0]["type"] != "mixed" {
+	if len(cfg.Inbounds) != 2 || cfg.Inbounds[0]["tag"] != "mixed-in" || cfg.Inbounds[0]["type"] != "mixed" {
 		t.Fatalf("unexpected inbounds: %v", cfg.Inbounds)
 	}
 	if cfg.Inbounds[0]["listen_port"] != float64(10810) {
 		t.Fatalf("unexpected proxy port: %v", cfg.Inbounds[0])
+	}
+	dns := cfg.Inbounds[1]
+	if dns["tag"] != "dns-in" || dns["type"] != "direct" {
+		t.Fatalf("unexpected DNS inbound: %v", dns)
+	}
+	if dns["listen"] != "127.0.0.53" || dns["listen_port"] != float64(53) {
+		t.Fatalf("unexpected DNS listen address: %v", dns)
+	}
+	if dns["network"] != "udp" || dns["override_address"] != "127.0.0.53" || dns["override_port"] != float64(53) {
+		t.Fatalf("unexpected DNS forwarding target: %v", dns)
 	}
 }
 

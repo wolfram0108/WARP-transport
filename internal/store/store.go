@@ -27,6 +27,8 @@ const (
 
 type Settings struct {
 	ProxyPort            int
+	DNSListen            string
+	DNSListenPort        int
 	CheckInterval        int
 	FailThreshold        int
 	MTU                  int
@@ -39,6 +41,7 @@ type Settings struct {
 func DefaultSettings() Settings {
 	return Settings{
 		ProxyPort: 10810, CheckInterval: 3, FailThreshold: 2, MTU: 1280,
+		DNSListen: "127.0.0.53", DNSListenPort: 53,
 		LogMaxBytes: 512 * 1024, LogKeep: 3,
 		AvailabilityMaxBytes: 512 * 1024, AvailabilityKeep: 3,
 	}
@@ -68,6 +71,14 @@ func LoadSettings() Settings {
 		case "PROXY_PORT":
 			if n > 0 && n < 65536 {
 				s.ProxyPort = n
+			}
+		case "DNS_LISTEN":
+			if v != "" {
+				s.DNSListen = v
+			}
+		case "DNS_PORT":
+			if n > 0 && n < 65536 {
+				s.DNSListenPort = n
 			}
 		case "CHECK_INTERVAL":
 			if n > 0 {
