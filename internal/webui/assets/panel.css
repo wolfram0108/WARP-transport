@@ -1778,3 +1778,127 @@ dialog p { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.55;
 :host([data-theme="dark"]) .bar.down,
 :host([data-theme="dark"]) .swatch.down,
 :host([data-theme="dark"]) .tip-dot.down { background: #e86760; }
+
+/* Compact density: preserve the layout while reducing vertical rhythm. */
+:host {
+  --gap-card: 10px;
+  --pad-card: 15px;
+  --radius-xl: 20px;
+  --radius-lg: 18px;
+  --radius-md: 12px;
+}
+.shell {
+  padding-top: 16px;
+  padding-bottom: 20px;
+}
+.topbar { margin-bottom: 16px; gap: 10px 16px; }
+.brand { gap: 9px; }
+.brand-mark { width: 36px; height: 36px; border-radius: 12px; }
+.brand-mark svg { width: 20px; height: 20px; }
+.brand-copy { font-size: 15px; }
+.nav { padding: 3px; }
+.nav button { padding: 8px 16px; font-size: 12.5px; }
+.top-actions { gap: 7px; }
+.pill-control, .lang-btn, .power { height: 38px; }
+.lang-btn { width: 38px; }
+.pill-control { padding: 0 11px; font-size: 12px; }
+.power { min-width: 112px; padding: 0 14px; font-size: 12px; }
+
+.hero { margin-bottom: 12px; gap: 12px 20px; }
+.eyebrow { margin-bottom: 4px; font-size: 10px; }
+h1 { font-size: clamp(27px, 3.2vw, 32px); }
+.hero p { margin-top: 2px; font-size: clamp(12.5px, 1.15vw, 13px); line-height: 1.35; }
+
+.stats {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  gap: clamp(12px, 1.8vw, 22px);
+  margin-bottom: 12px;
+}
+.stat-label { margin-bottom: 2px; font-size: 11px; }
+.stat-value { font-size: clamp(19px, 1.9vw, 21px); }
+.stat-value.time { font-size: clamp(18px, 1.75vw, 20px); }
+.stat-sub { margin-top: 1px; font-size: 11px; }
+
+.card { border-radius: var(--radius-xl); }
+.card-head { align-items: center; gap: 9px; }
+.card-icon { width: 34px; height: 34px; border-radius: 11px; }
+.card-icon svg { width: 17px; height: 17px; }
+.card-title { font-size: 15px; }
+.card-sub { margin-top: 1px; font-size: 11.5px; line-height: 1.3; }
+.count-pill { min-width: 20px; height: 20px; padding: 0 6px; font-size: 10.5px; }
+
+.graph-card { gap: 9px; }
+.graph-head { gap: 8px 16px; }
+.head-controls { gap: 6px 8px; }
+.channel-switch, .range-tabs { padding: 3px; }
+.channel-switch button, .range-tabs button { padding: 5px 10px; font-size: 11.5px; }
+.summary { margin-bottom: 2px; gap: clamp(14px, 2.2vw, 24px); }
+.big-value { font-size: clamp(27px, 3vw, 31px); }
+.big-value .unit { font-size: 12px; }
+.big-value.time { font-size: clamp(19px, 2.1vw, 22px); }
+.facts { gap: clamp(12px, 1.8vw, 20px); padding-left: clamp(12px, 1.8vw, 20px); }
+.fact strong { font-size: clamp(14px, 1.5vw, 16px); }
+.fact .metric-label { font-size: 10.5px; }
+.bars-wrap { gap: 8px; margin: 0; }
+.bars-yaxis { width: 30px; font-size: 9.5px; }
+.bars-yaxis, .bars-track { height: 62px; }
+.bars-track { padding-top: 2px; gap: 2px; grid-template-rows: minmax(0, 1fr); }
+.bar { max-height: 100%; border-radius: 4px 4px 3px 3px; }
+.legend { margin-top: 6px; gap: 4px 12px; font-size: 10px; }
+.legend-note { font-size: 10px; }
+.swatch { width: 8px; height: 8px; border-radius: 2px; }
+
+.channel { gap: 8px; }
+.card-top { min-height: 22px; }
+.badges { gap: 6px; }
+.badge { padding: 4px 9px; font-size: 10.5px; gap: 5px; }
+.card-glyph { width: 28px; height: 28px; }
+.card-glyph svg { width: 14px; height: 14px; }
+.endpoint-label, .metric-label { margin-bottom: 2px; font-size: 10px; }
+.endpoint { font-size: clamp(13.5px, 1.35vw, 15px); }
+.uptime-block { margin-top: 0; }
+.uptime-value { font-size: clamp(24px, 2.6vw, 27px); }
+.channel-reserve .uptime-value { font-size: clamp(21px, 2.3vw, 24px); }
+.card-foot { padding-top: 8px; gap: 6px 12px; }
+.checked { gap: 6px; font-size: 11px; }
+.checked svg { width: 13px; height: 13px; }
+.card-actions { gap: 6px; }
+.btn { min-height: 34px; padding: 0 12px; gap: 6px; font-size: 11.5px; }
+.btn svg { width: 13px; height: 13px; }
+
+.connect, .preview { gap: 8px; }
+.param-tiles { gap: 7px; }
+.param-tile { gap: 2px; padding: 8px 12px; border-radius: 13px; }
+.param-label { font-size: 10px; }
+.param-value { font-size: clamp(13.5px, 1.4vw, 15px); }
+.copy-btn { padding: 2px 4px; gap: 4px; font-size: 11px; }
+.copy-btn svg { width: 12px; height: 12px; }
+.proxy-note { gap: 6px; font-size: 11px; line-height: 1.3; }
+.proxy-note svg { width: 14px; height: 14px; }
+.preview-list { gap: 4px; }
+.preview-row { gap: 8px; padding: 6px 10px; border-radius: 12px; }
+.preview-dot { width: 26px; height: 26px; border-radius: 9px; }
+.preview-dot svg { width: 13px; height: 13px; }
+.preview-host { font-size: 11.5px; }
+.preview-meta { margin-top: 1px; font-size: 10px; }
+.preview-status { gap: 4px; font-size: 10.5px; }
+.preview-link { padding: 2px 1px; gap: 4px; font-size: 11px; }
+
+.add-card { gap: 8px; }
+.link-input { height: 38px; padding: 0 13px; border-radius: 12px; font-size: 12.5px; }
+.add-form { gap: 7px; }
+.add-form .btn { min-height: 38px; padding: 0 16px; font-size: 12.5px; }
+.list-card { padding: 8px; }
+.list-head { padding: 4px 10px 6px; }
+.list-title { font-size: 14px; }
+.tunnel-list { gap: 2px; }
+.tunnel-row { padding: 8px 11px; gap: 7px 10px; border-radius: 14px; }
+.order-badge { width: 27px; height: 27px; border-radius: 9px; font-size: 11px; }
+.tunnel-host { font-size: 12.5px; }
+.tunnel-meta { margin-top: 1px; font-size: 10.5px; }
+.tunnel-status { font-size: 11px; }
+.icon-btn { width: 30px; height: 30px; border-radius: 9px; }
+.icon-btn svg { width: 13px; height: 13px; }
+.tunnel-row .btn-ghost-danger { min-height: 30px; padding: 0 9px; font-size: 11px; }
+
+.footer { margin-top: 12px; padding-top: 8px; font-size: 10.5px; }

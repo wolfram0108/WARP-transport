@@ -1064,8 +1064,8 @@
         const maxAvg = blocks.reduce((m, b) => Math.max(m, b.latency_ms || 0), 0);
         const scale = niceScale(maxAvg);
         const bars = blocks.map((b, i) => {
-          let h = 12;
-          if (b.latency_ms != null && b.status !== 'nodata') h = Math.max(16, Math.min(120, Math.round((b.latency_ms / scale) * 116)));
+          let h = 8;
+          if (b.latency_ms != null && b.status !== 'nodata') h = Math.max(8, Math.min(60, Math.round((b.latency_ms / scale) * 60)));
           return `<span class="bar ${esc(b.status)}" data-block data-idx="${i}" style="height:${h}px"></span>`;
         }).join('');
         const stepText = fmtDuration((historyData.step_seconds || 0) * 1000);
