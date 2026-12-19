@@ -5,17 +5,25 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WARP-транспорт</title>
 <style>
-html, body { margin: 0; padding: 0; background: #f2f4f8; }
+html, body { margin: 0; padding: 0; background: #f2f4f3; }
+html[data-theme="dark"], html[data-theme="dark"] body { background: #0c110f; }
 </style>
+<script>
+(function () {
+  try {
+    var saved = localStorage.getItem('warp-transport.theme');
+    var dark = saved === 'dark' || (!saved && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    if (dark) {
+      document.documentElement.setAttribute('data-theme', 'dark');
+      document.documentElement.style.backgroundColor = '#0c110f';
+      document.documentElement.style.colorScheme = 'dark';
+    }
+  } catch (e) {}
+})();
+</script>
 </head>
 <body>
 <warp-transport-panel id="app"></warp-transport-panel>
 <script src="/warp-panel.js"></script>
-<script>
-customElements.whenDefined('warp-transport-panel').then(function () {
-  var p = document.getElementById('app');
-  if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) p.setTheme('dark');
-});
-</script>
 </body>
 </html>

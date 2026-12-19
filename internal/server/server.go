@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"warp-transport/internal/engine"
+	"warp-transport/internal/history"
 )
 
 type Server struct {
@@ -29,6 +30,7 @@ func (s *Server) routes() {
 		writeJSON(w, http.StatusOK, s.d.Snapshot())
 	})
 	s.mux.HandleFunc("GET /api/v1/events", s.events)
+	s.mux.HandleFunc("GET /api/v1/availability", s.availability)
 	s.mux.HandleFunc("POST /api/v1/transport/start", s.action(s.d.StartTransport))
 	s.mux.HandleFunc("POST /api/v1/transport/stop", s.action(s.d.StopTransport))
 	s.mux.HandleFunc("POST /api/v1/transport/autostart", s.setAutostart)
@@ -40,6 +42,19 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/v1/vless/{id}", s.deleteVless)
 	s.mux.HandleFunc("POST /api/v1/vless/{id}/move", s.moveVless)
 	s.mux.Handle("/", s.ui)
+}
+
+func (s *Server) availability(w http.ResponseWriter, r *http.Request) {
+	endpoint := r.URL.Query().Get("endpoint")
+	rangeKey := r.URL.Query().Get("range")
+	if rangeKey == "" {
+		rangeKey = "24h"
+	}
+	if !history.ValidRange(rangeKey) {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("неизвестный период"))
+		return
+	}
+	writeJSON(w, http.StatusOK, s.d.Availability(endpoint, rangeKey, time.Now()))
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

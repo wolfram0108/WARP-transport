@@ -40,9 +40,17 @@ wget -qO- https://raw.githubusercontent.com/wolfram0108/WARP-transport/master/in
 
 ### Вкладка «WARP»
 
-![Вкладка WARP](assets/warp-tab-1.0-masked.png)
+![Вкладка WARP](assets/warp-tab-1.1-masked.png)
 
-Показывает основной и резервный WARP-каналы: состояние, эндпоинт, задержку, скорость в Мбит/с и время проверки. Задержка обновляется при каждой проверке доступности канала, скорость измеряется после запуска или смены канала по блоку 1 МиБ без учёта установки соединения.
+Показывает сводку по транспорту и каналам, график **«Доступность и задержка»**, основной и резервный WARP-каналы и параметры подключения.
+
+График строится по истории проверок выбранного канала (основного или резервного). Периоды: `5 мин`, `час`, `день`, `неделя`, `месяц`, `всё`. Цвет блока показывает доступность (мятный — 100%, янтарный — были сбои, красный — недоступно, серый — нет данных), высота — среднюю задержку; при наведении подсказка показывает интервал, доступность, среднюю и максимальную задержку и число проверок. Рядом с графиком — время жизни подключения без обрывов, средняя и максимальная задержка.
+
+История доступности хранится слоями в `/etc/warp-transport/history`: сырые точки каждые 3 секунды за последний час, минутные срезы за 24 часа, 10-минутные за неделю, часовые за месяц, дневные за год. При старте демон добирает свежие записи из журнала доступности, чтобы график сразу был заполнен.
+
+Тема оформления переключается кнопкой с солнцем/луной в шапке. По умолчанию берётся системная тема (`prefers-color-scheme`), явный выбор сохраняется в браузере. Тёмная тема повторяет Fluid-стиль: графитовые поверхности, мятные акценты, тот же график и плитки подключения.
+
+![Вкладка WARP, тёмная тема](assets/warp-tab-1.1-dark.png)
 
 Доступные действия:
 
@@ -53,16 +61,16 @@ wget -qO- https://raw.githubusercontent.com/wolfram0108/WARP-transport/master/in
 
 Если резервный канал перестал отвечать при работающем основном, он автоматически заменяется. Если основной канал отсутствует или не отвечает, его место занимает резерв, а освободившийся слот заполняется автопоиском.
 
-Ниже показаны параметры для подключения клиентов:
+Ниже показаны параметры для подключения клиентов — обе строки можно скопировать кнопкой:
 
 - SOCKS5: `socks5://127.0.0.1:10810`
-- DNS-вход: `127.0.0.53:53` (UDP); запросы идут через тот же VLESS/Reality-туннель до резолвера активного VDS.
+- DNS-вход: `127.0.0.53` (UDP, порт 53 по умолчанию); запросы идут через тот же VLESS/Reality-туннель до резолвера активного VDS.
 
 Параметры DNS-входа задаются в `/etc/warp-transport/config` ключами `DNS_LISTEN` и `DNS_PORT`.
 
 ### Вкладка «Тоннели»
 
-![Вкладка Тоннели](assets/vless-tunnels-1.0-masked.png)
+![Вкладка Тоннели](assets/vless-tunnels-1.1-masked.png)
 
 Содержит упорядоченный список VLESS-ссылок.
 
@@ -72,7 +80,7 @@ wget -qO- https://raw.githubusercontent.com/wolfram0108/WARP-transport/master/in
 - При недоступности активной ссылки трафик переходит на следующую рабочую; после восстановления основной трафик возвращается на неё.
 - При перемещении ссылки на первое место она становится основной.
 
-### Логи
+### Логи и история доступности
 
 Демон и `sing-box` пишут в `/var/log/warp-transport.log`. Ротация выполняется по размеру:
 
@@ -92,6 +100,8 @@ wget -qO- https://raw.githubusercontent.com/wolfram0108/WARP-transport/master/in
 
 Всего под журнал отводится `AVAIL_LOG_MAX_BYTES × (AVAIL_LOG_KEEP + 1)`. При настройках по умолчанию это 2 МиБ — примерно 14,8 часа при проверке каждые 3 секунды. Ориентиры при том же интервале: 4 МиБ — около 29,6 часа (1 МиБ × keep 3), 24 МиБ — около 7,4 суток (4 МиБ × keep 5), 104 МиБ — около 32 суток (8 МиБ × keep 12), 192 МиБ — около 59 суток (16 МиБ × keep 11). В OpenWrt `/var/log` обычно находится в tmpfs (`/tmp`), поэтому журнал занимает оперативную память, а не флеш; фактический объём проверяется командой `df -h /var/log`.
 
+Сжатые срезы для графика лежат на флеш-памяти в `/etc/warp-transport/history/` (по файлу JSONL на эндпоинт). Туда попадают только завершённые минутные, 10-минутные, часовые и дневные корзины; сырые 3-секундные точки живут в памяти. При старте файлы компактятся, а журнал доступности используется для добора данных.
+
 Параметры задаются в `/etc/warp-transport/config`.
 
 ## Архитектура и функции
@@ -104,8 +114,8 @@ wget -qO- https://raw.githubusercontent.com/wolfram0108/WARP-transport/master/in
 - **VLESS-список** — хранится в `/etc/warp-transport/state.json`; полные ссылки не отдаются в API и интерфейс.
 - **Автопоиск** — проверяет WARP-эндпоинты через `probe`-профиль, измеряет задержку и скорость, выбирает лучшего кандидата и заполняет свободный слот.
 - **Веб-интерфейс** — встроенный компонент `<warp-transport-panel>` с изолированным оформлением; вкладка LuCI загружает его с демона. Состояние передаётся потоком SSE только при изменениях.
-- **API** — `GET /api/v1/state`, `GET /api/v1/events` и команды управления WARP/VLESS по `/api/v1/warp/*` и `/api/v1/vless/*`.
-- **Данные** — `/etc/warp-transport/state.json`, `/etc/warp-transport/channels.json`, `/etc/warp-transport/warp.json`, `/etc/warp-transport/endpoints`, `/etc/warp-transport/config`.
+- **API** — `GET /api/v1/state`, `GET /api/v1/events`, `GET /api/v1/availability?endpoint=…&range=…` и команды управления WARP/VLESS по `/api/v1/warp/*` и `/api/v1/vless/*`.
+- **Данные** — `/etc/warp-transport/state.json`, `/etc/warp-transport/channels.json`, `/etc/warp-transport/warp.json`, `/etc/warp-transport/endpoints`, `/etc/warp-transport/config`, `/etc/warp-transport/history/`.
 
 ## Сборка
 
@@ -115,20 +125,20 @@ wget -qO- https://raw.githubusercontent.com/wolfram0108/WARP-transport/master/in
 
 ```powershell
 $env:GOOS='linux'; $env:GOARCH='mipsle'; $env:GOMIPS='softfloat'; $env:CGO_ENABLED='0'
-go build -trimpath -ldflags '-s -w -X main.version=1.0' -o build/warp-transportd-mipsel ./cmd/warp-transportd
-python packaging/build_repo.py --binary build/warp-transportd-mipsel --version 1.0 --arch mipsel_24kc --out dist/opkg/mipsel_24kc
+go build -trimpath -ldflags '-s -w -X main.version=1.1' -o build/warp-transportd-mipsel ./cmd/warp-transportd
+python packaging/build_repo.py --binary build/warp-transportd-mipsel --version 1.1 --arch mipsel_24kc --out dist/opkg/mipsel_24kc
 ```
 
 Для x86_64:
 
 ```powershell
 $env:GOOS='linux'; $env:GOARCH='amd64'; $env:CGO_ENABLED='0'
-go build -trimpath -ldflags '-s -w -X main.version=1.0' -o build/warp-transportd-amd64 ./cmd/warp-transportd
-python packaging/build_repo.py --binary build/warp-transportd-amd64 --version 1.0 --arch x86_64 --out dist/opkg/x86_64 --sing-box-binary build/no-sing-box
+go build -trimpath -ldflags '-s -w -X main.version=1.1' -o build/warp-transportd-amd64 ./cmd/warp-transportd
+python packaging/build_repo.py --binary build/warp-transportd-amd64 --version 1.1 --arch x86_64 --out dist/opkg/x86_64 --sing-box-binary build/no-sing-box
 ```
 
 Пакет `.apk` собирается тем же скриптом с `--format apk` и `--apk-tool /path/to/openwrt-sdk/staging_dir/host/bin/apk`:
 
 ```powershell
-python packaging/build_repo.py --binary build/warp-transportd-amd64 --version 1.0 --arch x86_64 --format apk --apk-tool /path/to/openwrt-sdk/staging_dir/host/bin/apk --out dist/apk/x86_64
+python packaging/build_repo.py --binary build/warp-transportd-amd64 --version 1.1 --arch x86_64 --format apk --apk-tool /path/to/openwrt-sdk/staging_dir/host/bin/apk --out dist/apk/x86_64
 ```

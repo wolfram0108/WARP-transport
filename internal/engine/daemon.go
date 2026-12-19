@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"warp-transport/internal/history"
 	"warp-transport/internal/logutil"
 	"warp-transport/internal/model"
 	"warp-transport/internal/store"
@@ -35,12 +36,13 @@ type TransportInfo struct {
 }
 
 type ChannelInfo struct {
-	Slot      string   `json:"slot"`
-	Endpoint  string   `json:"endpoint"`
-	State     string   `json:"state"`
-	LatencyMS *int     `json:"latency_ms,omitempty"`
-	SpeedMbps *float64 `json:"speed_mbps,omitempty"`
-	Checked   string   `json:"checked,omitempty"`
+	Slot          string   `json:"slot"`
+	Endpoint      string   `json:"endpoint"`
+	State         string   `json:"state"`
+	LatencyMS     *int     `json:"latency_ms,omitempty"`
+	SpeedMbps     *float64 `json:"speed_mbps,omitempty"`
+	Checked       string   `json:"checked,omitempty"`
+	UptimeSeconds *int64   `json:"uptime_seconds,omitempty"`
 }
 
 type SearchProgress struct {
@@ -107,6 +109,7 @@ type Daemon struct {
 
 	state     *model.State
 	settings  store.Settings
+	history   *history.Store
 	warp      *WarpFile
 	endpoints []string
 	channels  map[string]model.ChannelResult
@@ -193,6 +196,12 @@ func New(appVersion string) (*Daemon, error) {
 		kernel: NewKernel(warp), subs: map[chan []byte]struct{}{},
 		wake: make(chan struct{}, 1), ctx: ctx, cancel: cancel,
 	}
+	h, herr := history.New(store.HistoryDir)
+	if herr != nil {
+		log.Printf("history dir: %v", herr)
+	}
+	d.history = h
+	d.seedHistory()
 	_ = store.EnsureUIJSON(DefaultPort)
 	return d, nil
 }
@@ -265,6 +274,9 @@ func (d *Daemon) channelInfoLocked(slot string) *ChannelInfo {
 			ci.SpeedMbps = &v
 		}
 		ci.Checked = r.Checked
+	}
+	if d.history != nil {
+		ci.UptimeSeconds = d.history.Uptime(ep, time.Now().UTC())
 	}
 	return ci
 }
@@ -884,12 +896,16 @@ func formatAvailabilityLine(at time.Time, role, slot string, ok bool, delayMS in
 }
 
 func (d *Daemon) logAvailability(role, slot string, ok bool, delayMS int) {
-	w := logutil.Availability()
-	if w == nil {
-		return
+	at := time.Now()
+	if w := logutil.Availability(); w != nil {
+		if _, err := w.Write([]byte(formatAvailabilityLine(at, role, slot, ok, delayMS))); err != nil {
+			log.Printf("availability log: %v", err)
+		}
 	}
-	if _, err := w.Write([]byte(formatAvailabilityLine(time.Now(), role, slot, ok, delayMS))); err != nil {
-		log.Printf("availability log: %v", err)
+	if d.history != nil {
+		if ep := d.state.Slots[slot].Endpoint; ep != "" {
+			d.history.Add(at, ep, ok, delayMS)
+		}
 	}
 }
 

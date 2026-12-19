@@ -21,6 +21,7 @@ const (
 	RunDir              = "/var/run/warp-transport"
 	LogPath             = "/var/log/warp-transport.log"
 	AvailabilityLogPath = "/var/log/warp-transport-availability.log"
+	HistoryDir          = "/etc/warp-transport/history"
 	UIJSON              = "/etc/warp-transport/ui.json"
 	StateFile           = "/etc/warp-transport/state.json"
 )

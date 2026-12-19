@@ -5,7 +5,7 @@
 set -u
 
 REPO="${WARP_TRANSPORT_REPO:-https://github.com/wolfram0108/WARP-transport}"
-VERSION="1.0"
+VERSION="1.1"
 RELEASE_URL="${WARP_TRANSPORT_RELEASE_URL:-${REPO}/releases/download/v${VERSION}}"
 SB_VERSION="1.13.18-extended-2.6.5"
 MODE="${1:-install}"
