@@ -1733,34 +1733,3 @@
     customElements.define('warp-transport-panel', WarpTransportPanel);
   }
 })();
-const warpOpsBar = document.getElementById('warpOpsBar');
-if (warpOpsBar) {
-  const statusEl = document.getElementById('warpOpsStatus');
-  const renderRefreshInfo = async (prefix) => {
-    try {
-      const state = await (await fetch('/api/v1/state')).json();
-      const p = state.provisioning || {};
-      const bits = [prefix];
-      if (p.refresh_path) bits.push('путь: ' + p.refresh_path);
-      if (p.refresh_at) bits.push('следующее: ' + p.refresh_at);
-      if (p.expires_at) bits.push('до: ' + p.expires_at);
-      if (p.refresh_error) bits.push('ошибка: ' + p.refresh_error);
-      statusEl.textContent = bits.filter(Boolean).join(' · ');
-    } catch (_) {
-      statusEl.textContent = prefix;
-    }
-  };
-  document.getElementById('warpRefreshBtn').addEventListener('click', async () => {
-    try {
-      const r = await fetch('/api/v1/warp/refresh', {method: 'POST'});
-      await renderRefreshInfo(r.ok ? 'Обновление WARP запущено' : 'Не удалось запустить обновление');
-    } catch (_) { statusEl.textContent = 'Не удалось запустить обновление'; }
-  });
-  document.getElementById('warpRestoreBtn').addEventListener('click', async () => {
-    try {
-      const r = await fetch('/api/v1/warp/restore', {method: 'POST'});
-      await renderRefreshInfo(r.ok ? 'Предыдущие WARP-профили применены' : 'Нет предыдущих WARP-профилей');
-    } catch (_) { statusEl.textContent = 'Нет предыдущих WARP-профилей'; }
-  });
-  renderRefreshInfo('WARP');
-}
