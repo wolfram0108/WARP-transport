@@ -1142,9 +1142,27 @@
         tip.hidden = false;
         const zoneRect = zone.getBoundingClientRect();
         const tipW = tip.offsetWidth || 210;
-        const rawLeft = ev.clientX - zoneRect.left + 14;
-        const left = Math.max(4, Math.min(zoneRect.width - tipW - 4, rawLeft));
+        const tipH = tip.offsetHeight || 96;
+        const gap = 14;
+        const edge = 4;
+        const px = ev.clientX - zoneRect.left;
+        const py = ev.clientY - zoneRect.top;
+        let left;
+        let top = 8;
+        if (px + gap + tipW <= zoneRect.width - edge) {
+          left = px + gap;
+        } else if (px - gap - tipW >= edge) {
+          left = px - gap - tipW;
+        } else {
+          left = Math.max(edge, Math.min(zoneRect.width - tipW - edge, px - tipW / 2));
+          const belowTop = py + gap;
+          const aboveTop = py - gap - tipH;
+          const fitsBelow = zoneRect.top + belowTop + tipH <= window.innerHeight - edge;
+          const fitsAbove = zoneRect.top + aboveTop >= edge;
+          top = fitsBelow || !fitsAbove ? belowTop : aboveTop;
+        }
         tip.style.left = left + 'px';
+        tip.style.top = top + 'px';
       });
       zone.addEventListener('mouseleave', hide);
     }
