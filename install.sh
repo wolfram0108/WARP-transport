@@ -29,11 +29,17 @@ skip_msg() { printf '  [SKIP] %s\n' "$*"; }
 preflight_dependencies() {
   _manifest="$1"
   _failed=0
+  : > "$TMP/control-plane.conf"
   while IFS='|' read -r dep_type dep_name dep_target dep_timeout dep_attempts; do
     case "$dep_type" in ''|'#'*) continue ;; esac
     case "$dep_type" in
       https)
         [ -n "$dep_attempts" ] || dep_attempts=1
+        if [ "$dep_name" = "cloudflare_control" ]; then
+          for _cp_url in $dep_target; do
+            printf '%s\n' "$_cp_url" >> "$TMP/control-plane.conf"
+          done
+        fi
         _dep_ok=0
         for _target in $dep_target; do
           wait_msg "preflight: $dep_name — $_target"
@@ -789,6 +795,12 @@ if [ "$PM" = "opkg" ]; then
 else
   wait_msg "установка пакета warp-transport"
   if run_bounded "$NET_TIMEOUT" apk add --allow-untrusted "$TMP/warp-transport.apk" >/tmp/wt-apk-install.log 2>&1; then ok_msg "пакет warp-transport установлен"; else fail_msg "пакет warp-transport не установлен"; die "установка: $(tail -5 /tmp/wt-apk-install.log | tr '\n' ' ')"; fi
+fi
+
+if [ -s "$TMP/control-plane.conf" ]; then
+  mkdir -p /etc/warp-transport
+  cp "$TMP/control-plane.conf" /etc/warp-transport/control-plane.conf
+  chmod 0644 /etc/warp-transport/control-plane.conf
 fi
 
 step "Запуск службы"

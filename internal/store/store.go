@@ -33,6 +33,7 @@ const (
 	UIJSON              = "/etc/warp-transport/ui.json"
 	StateFile           = "/etc/warp-transport/state.json"
 	EndpointsSeed       = "/usr/share/warp-transport/endpoints"
+	ControlPlaneFile    = "/etc/warp-transport/control-plane.conf"
 )
 
 type Settings struct {
@@ -79,13 +80,72 @@ type Settings struct {
 
 func DefaultSettings() Settings {
 	s := parseSettings(strings.NewReader(defaultConfig), Settings{})
+	s.ProvisionURLs = ReadControlPlane()
+	return s
+}
+
+func ReadControlPlane() []string {
+	if b, err := os.ReadFile(ControlPlaneFile); err == nil {
+		var out []string
+		for _, line := range strings.Split(string(b), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			out = append(out, line)
+		}
+		return out
+	}
 	for _, dep := range PreflightEntries() {
 		if dep.Name == "cloudflare_control" {
-			s.ProvisionURLs = append([]string(nil), dep.Targets...)
-			break
+			return append([]string(nil), dep.Targets...)
 		}
 	}
-	return s
+	return nil
+}
+
+func SaveControlPlane(urls []string) error {
+	var b strings.Builder
+	for _, u := range urls {
+		u = strings.TrimSpace(u)
+		if u != "" {
+			b.WriteString(u)
+			b.WriteByte('\n')
+		}
+	}
+	if err := os.MkdirAll(Dir, 0700); err != nil {
+		return err
+	}
+	tmp := ControlPlaneFile + ".tmp"
+	if err := os.WriteFile(tmp, []byte(b.String()), 0644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, ControlPlaneFile)
+}
+
+func SaveSettings(s Settings) error {
+	if err := os.MkdirAll(Dir, 0700); err != nil {
+		return err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "PROXY_PORT=%d\nDNS_LISTEN=%s\nDNS_PORT=%d\n", s.ProxyPort, s.DNSListen, s.DNSListenPort)
+	fmt.Fprintf(&b, "CHECK_INTERVAL=%d\nCHECK_FAIL_THRESHOLD=%d\nMTU=%d\n", s.CheckInterval, s.FailThreshold, s.MTU)
+	fmt.Fprintf(&b, "LOG_MAX_BYTES=%d\nLOG_KEEP=%d\n", s.LogMaxBytes, s.LogKeep)
+	fmt.Fprintf(&b, "AVAIL_LOG_MAX_BYTES=%d\nAVAIL_LOG_KEEP=%d\n", s.AvailabilityMaxBytes, s.AvailabilityKeep)
+	fmt.Fprintf(&b, "PROVISION_RETRY_SECONDS=%d\nPROVISION_ATTEMPTS=%d\nPROVISION_REFRESH_SECONDS=%d\n", s.ProvisionRetrySeconds, s.ProvisionAttempts, s.ProvisionRefreshSeconds)
+	fmt.Fprintf(&b, "WARP_ENDPOINT_HOST=%s\nWARP_ENDPOINT_PORTS=%s\n", s.WarpEndpointHost, s.WarpEndpointPorts)
+	fmt.Fprintf(&b, "CLASH_API_CONTROLLER=%s\nMEASURE_PORT=%d\n", s.ClashAPIController, s.MeasurePort)
+	fmt.Fprintf(&b, "PROBE_HEALTH_URL=%s\nPROBE_SPEED_URL=%s\n", s.ProbeHealthURL, s.ProbeSpeedURL)
+	fmt.Fprintf(&b, "SING_BOX_BIN=%s\nIFACE_A=%s\nIFACE_B=%s\n", s.SingBoxBin, s.IfaceA, s.IfaceB)
+	fmt.Fprintf(&b, "TABLE_A=%s\nTABLE_B=%s\nMARK_A=%s\nMARK_B=%s\n", s.TableA, s.TableB, s.MarkA, s.MarkB)
+	fmt.Fprintf(&b, "PREF_A=%s\nPREF_B=%s\nROUTE_MARK_A=%d\nROUTE_MARK_B=%d\n", s.PrefA, s.PrefB, s.RouteMarkA, s.RouteMarkB)
+	fmt.Fprintf(&b, "AMNEZIA_JC=%d\nAMNEZIA_JMIN=%d\nAMNEZIA_JMAX=%d\n", s.AmneziaJC, s.AmneziaJmin, s.AmneziaJmax)
+	fmt.Fprintf(&b, "AMNEZIA_H1=%d\nAMNEZIA_H2=%d\nAMNEZIA_H3=%d\nAMNEZIA_H4=%d\nAMNEZIA_I1=%s\n", s.AmneziaH1, s.AmneziaH2, s.AmneziaH3, s.AmneziaH4, s.AmneziaI1)
+	tmp := filepath.Join(Dir, "config.tmp")
+	if err := os.WriteFile(tmp, []byte(b.String()), 0644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(Dir, "config"))
 }
 
 type PreflightDependency struct {

@@ -774,6 +774,16 @@ func (d *Daemon) Run(ctx context.Context) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
+		d.mu.Lock()
+		nextInterval := time.Duration(d.settings.CheckInterval) * time.Second
+		d.mu.Unlock()
+		if nextInterval < time.Second {
+			nextInterval = 3 * time.Second
+		}
+		if nextInterval != interval {
+			interval = nextInterval
+			ticker.Reset(interval)
+		}
 		d.pollProvisioning()
 		d.pollRefresh()
 		d.startProvisioningIfNeeded()

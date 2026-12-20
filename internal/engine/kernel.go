@@ -20,6 +20,8 @@ func NewKernel(w *WarpFile, s store.Settings) *Kernel { return &Kernel{warp: w, 
 
 func (k *Kernel) SetWarp(w *WarpFile) { k.warp = w }
 
+func (k *Kernel) SetSettings(s store.Settings) { k.settings = s }
+
 func (k *Kernel) slotParams(slot string) (iface, table, mark, pref string, err error) {
 	switch slot {
 	case "a":

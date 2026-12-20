@@ -29,6 +29,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/state", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.d.Snapshot())
 	})
+	s.mux.HandleFunc("GET /api/v1/settings", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, s.d.SettingsView())
+	})
+	s.mux.HandleFunc("PUT /api/v1/settings", s.updateSettings)
+	s.mux.HandleFunc("POST /api/v1/settings", s.updateSettings)
 	s.mux.HandleFunc("GET /api/v1/provisioning/wait", s.provisioningWait)
 	s.mux.HandleFunc("GET /api/v1/events", s.events)
 	s.mux.HandleFunc("GET /api/v1/availability", s.availability)
@@ -45,6 +50,19 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/v1/vless/{id}", s.deleteVless)
 	s.mux.HandleFunc("POST /api/v1/vless/{id}/move", s.moveVless)
 	s.mux.Handle("/", s.ui)
+}
+
+func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
+	var req engine.SettingsPayload
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("не удалось разобрать настройки"))
+		return
+	}
+	if err := s.d.UpdateSettings(req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.d.SettingsView())
 }
 
 func (s *Server) availability(w http.ResponseWriter, r *http.Request) {

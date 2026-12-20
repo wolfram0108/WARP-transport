@@ -121,6 +121,17 @@ func (w *RotatingWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
+func (w *RotatingWriter) SetLimits(maxBytes int64, keep int) {
+	w.mu.Lock()
+	if maxBytes > 0 {
+		w.maxBytes = maxBytes
+	}
+	if keep > 0 {
+		w.keep = keep
+	}
+	w.mu.Unlock()
+}
+
 func (w *RotatingWriter) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
