@@ -801,9 +801,14 @@ _handshake=0
 _attempt=0
 while [ "$_attempt" -lt 45 ]; do
   _awg="$(command -v awg 2>/dev/null || command -v amneziawg 2>/dev/null || true)"
-  if [ -n "$_awg" ] && "$_awg" show 2>/dev/null | grep -q 'latest handshake:'; then
-    _handshake=1
-    break
+  if [ -n "$_awg" ]; then
+    _hs_line="$("$_awg" show 2>/dev/null | grep -m1 'latest handshake:' || true)"
+    _hs_secs="$(printf '%s\n' "$_hs_line" | sed -n 's/.*latest handshake: \([0-9][0-9]*\) second.*/\1/p')"
+    case "$_hs_line" in
+      *"latest handshake: less than a second"*) _handshake=1 ;;
+    esac
+    if [ -n "$_hs_secs" ] && [ "$_hs_secs" -le 10 ]; then _handshake=1; fi
+    [ "$_handshake" = 1 ] && break
   fi
   _attempt=$((_attempt + 1))
   sleep 1
