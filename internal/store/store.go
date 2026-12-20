@@ -46,9 +46,11 @@ type Settings struct {
 	LogKeep               int
 	AvailabilityMaxBytes  int64
 	AvailabilityKeep      int
-	ProvisionURL          string
+	ProvisionURLs         []string
 	ProvisionRetrySeconds int
 	ProvisionAttempts     int
+	WarpEndpointHost      string
+	WarpEndpointPorts     string
 	ClashAPIController    string
 	MeasurePort           int
 	ProbeHealthURL        string
@@ -77,7 +79,7 @@ func DefaultSettings() Settings {
 	s := parseSettings(strings.NewReader(defaultConfig), Settings{})
 	for _, dep := range PreflightEntries() {
 		if dep.Name == "cloudflare_control" {
-			s.ProvisionURL = dep.Target
+			s.ProvisionURLs = append([]string(nil), dep.Targets...)
 			break
 		}
 	}
@@ -87,7 +89,7 @@ func DefaultSettings() Settings {
 type PreflightDependency struct {
 	Type     string
 	Name     string
-	Target   string
+	Targets  []string
 	Timeout  int
 	Attempts int
 }
@@ -115,7 +117,7 @@ func PreflightEntries() []PreflightDependency {
 			}
 		}
 		out = append(out, PreflightDependency{
-			Type: parts[0], Name: parts[1], Target: parts[2], Timeout: timeout, Attempts: attempts,
+			Type: parts[0], Name: parts[1], Targets: strings.Fields(parts[2]), Timeout: timeout, Attempts: attempts,
 		})
 	}
 	return out
@@ -191,10 +193,6 @@ func parseSettings(r io.Reader, s Settings) Settings {
 			if n > 0 {
 				s.AvailabilityKeep = n
 			}
-		case "PROVISION_URL":
-			if v != "" {
-				s.ProvisionURL = v
-			}
 		case "PROVISION_RETRY_SECONDS":
 			if n > 0 {
 				s.ProvisionRetrySeconds = n
@@ -202,6 +200,14 @@ func parseSettings(r io.Reader, s Settings) Settings {
 		case "PROVISION_ATTEMPTS":
 			if n > 0 {
 				s.ProvisionAttempts = n
+			}
+		case "WARP_ENDPOINT_HOST":
+			if v != "" {
+				s.WarpEndpointHost = v
+			}
+		case "WARP_ENDPOINT_PORTS":
+			if v != "" {
+				s.WarpEndpointPorts = v
 			}
 		case "CLASH_API_CONTROLLER":
 			if v != "" {

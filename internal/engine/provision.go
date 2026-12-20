@@ -2,8 +2,10 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdh"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -14,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"warp-transport/internal/store"
@@ -61,7 +64,8 @@ func newWarpRegistrationClient() *http.Client {
 		Proxy:                 nil,
 		DialContext:           dialer.DialContext,
 		TLSHandshakeTimeout:   8 * time.Second,
-		ForceAttemptHTTP2:     true,
+		ForceAttemptHTTP2:     false,
+		TLSNextProto:          make(map[string]func(string, *tls.Conn) http.RoundTripper),
 		IdleConnTimeout:       30 * time.Second,
 		ExpectContinueTimeout: time.Second,
 	}
@@ -114,10 +118,21 @@ func registerWarpSessionWith(client *http.Client, endpoint string) (WarpSession,
 	}, nil
 }
 
-func registerWarpSession(endpoint string) (WarpSession, error) {
+func registerWarpSession(endpoints []string) (WarpSession, error) {
 	client := newWarpRegistrationClient()
 	defer client.CloseIdleConnections()
-	return registerWarpSessionWith(client, endpoint)
+	var lastErr error
+	for _, endpoint := range endpoints {
+		session, err := registerWarpSessionWith(client, endpoint)
+		if err == nil {
+			return session, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("не задано ни одного endpoint регистрации")
+	}
+	return WarpSession{}, fmt.Errorf("нет доступного control-plane endpoint: %w", lastErr)
 }
 
 func warpProfilesReady(w *WarpFile) bool {
@@ -131,6 +146,51 @@ func warpProfilesReady(w *WarpFile) bool {
 		}
 	}
 	return true
+}
+
+func discoverWarpEndpoints(s store.Settings) []string {
+	host := strings.TrimSpace(s.WarpEndpointHost)
+	if host == "" {
+		return nil
+	}
+	ports := strings.Fields(s.WarpEndpointPorts)
+	if len(ports) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupHost(ctx, host)
+	if err != nil {
+		log.Printf("WARP endpoint discovery %s: %v", host, err)
+		return nil
+	}
+	var out []string
+	for _, addr := range addrs {
+		ip := net.ParseIP(addr)
+		if ip == nil || ip.To4() == nil {
+			continue
+		}
+		for _, port := range ports {
+			out = append(out, net.JoinHostPort(addr, port))
+		}
+	}
+	return out
+}
+
+func mergeEndpoints(base, extra []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, list := range [][]string{base, extra} {
+		for _, endpoint := range list {
+			endpoint = strings.TrimSpace(endpoint)
+			if endpoint == "" || seen[endpoint] {
+				continue
+			}
+			seen[endpoint] = true
+			out = append(out, endpoint)
+		}
+	}
+	return out
 }
 
 func isTimeoutError(err error) bool {
@@ -161,7 +221,7 @@ func ensureWarpProfiles(s store.Settings) error {
 			var session WarpSession
 			var err error
 			for attempt := 1; attempt <= attempts; attempt++ {
-				session, err = registerWarpSession(s.ProvisionURL)
+				session, err = registerWarpSession(s.ProvisionURLs)
 				if err == nil || isTimeoutError(err) {
 					break
 				}

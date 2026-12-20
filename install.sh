@@ -33,21 +33,25 @@ preflight_dependencies() {
     case "$dep_type" in ''|'#'*) continue ;; esac
     case "$dep_type" in
       https)
-        wait_msg "preflight: $dep_name — $dep_target"
         [ -n "$dep_attempts" ] || dep_attempts=1
-        _code=""
-        _attempt=1
-        while [ "$_attempt" -le "$dep_attempts" ]; do
-          _code="$(curl -sS --noproxy '*' --connect-timeout "$dep_timeout" --max-time "$dep_timeout" -o /dev/null -w '%{http_code}' "$dep_target" 2>/dev/null || true)"
-          [ -n "$_code" ] && [ "$_code" != 000 ] && break
-          _attempt=$((_attempt + 1))
+        _dep_ok=0
+        for _target in $dep_target; do
+          wait_msg "preflight: $dep_name — $_target"
+          _code=""
+          _attempt=1
+          while [ "$_attempt" -le "$dep_attempts" ]; do
+            _code="$(curl -sS --http1.1 --noproxy '*' --connect-timeout "$dep_timeout" --max-time "$dep_timeout" -o /dev/null -w '%{http_code}' "$_target" 2>/dev/null || true)"
+            [ -n "$_code" ] && [ "$_code" != 000 ] && break
+            _attempt=$((_attempt + 1))
+          done
+          if [ -n "$_code" ] && [ "$_code" != 000 ]; then
+            ok_msg "preflight: $dep_name — $_target доступен (HTTP $_code)"
+            _dep_ok=1
+          else
+            fail_msg "preflight: $dep_name — $_target недоступен"
+          fi
         done
-        if [ -z "$_code" ] || [ "$_code" = 000 ]; then
-          fail_msg "preflight: $dep_name — недоступен"
-          _failed=1
-        else
-          ok_msg "preflight: $dep_name — доступен (HTTP $_code)"
-        fi
+        [ "$_dep_ok" = 1 ] || _failed=1
         ;;
       *)
         fail_msg "preflight: $dep_name — неизвестный тип $dep_type"

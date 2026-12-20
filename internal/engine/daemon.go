@@ -171,6 +171,7 @@ type Daemon struct {
 func New(appVersion string) (*Daemon, error) {
 	ensureBaseFiles()
 	settings := store.LoadSettings()
+	endpoints := mergeEndpoints(store.ReadEndpoints(), discoverWarpEndpoints(settings))
 	_, statErr := os.Stat(store.StateFile)
 	freshState := os.IsNotExist(statErr)
 	st, err := store.LoadState()
@@ -178,7 +179,7 @@ func New(appVersion string) (*Daemon, error) {
 		return nil, err
 	}
 	if freshState && st.Primary == "" {
-		eps := store.ReadEndpoints()
+		eps := endpoints
 		if len(eps) > 0 {
 			st.Slots["a"] = model.SlotState{Endpoint: eps[0]}
 			st.Primary = "a"
@@ -200,7 +201,7 @@ func New(appVersion string) (*Daemon, error) {
 	d := &Daemon{
 		appVersion: appVersion,
 		state:      st, settings: settings, warp: warp,
-		endpoints: store.ReadEndpoints(), channels: map[string]model.ChannelResult{},
+		endpoints: endpoints, channels: map[string]model.ChannelResult{},
 		probes: map[string]map[string]bool{}, slotOK: map[string]bool{},
 		telemetryTried: map[string]time.Time{},
 		health:         "starting", healthMsg: "Запуск транспорта",
