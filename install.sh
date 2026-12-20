@@ -10,6 +10,7 @@ VERSION="1.2"
 RELEASE_URL="${WARP_TRANSPORT_RELEASE_URL:-${REPO}/releases/download/v${VERSION}}"
 SB_REPO="${WARP_TRANSPORT_SINGBOX_REPO:-shtorm-7/sing-box-extended}"
 AWG_REPO="${WARP_TRANSPORT_AWG_REPO:-Slava-Shchipunov/awg-openwrt}"
+AWG_TOOLS_MIN="${WARP_TRANSPORT_AWG_TOOLS_MIN:-1.0.20250903}"
 SB_VERSION="${WARP_TRANSPORT_SINGBOX_VERSION:-1.13.18-extended-2.6.5}"
 SB_MIN_BASE="${WARP_TRANSPORT_SINGBOX_MIN_BASE:-1.13.14}"
 SB_MIN_EXT="${WARP_TRANSPORT_SINGBOX_MIN_EXT:-2.5.2}"
@@ -285,6 +286,198 @@ singbox_version() {
   /usr/bin/sing-box version 2>/dev/null | sed -n '1s/^sing-box version //p'
 }
 
+awg_tools_version_ok() {
+  _v="${1%%-*}"
+  ver_ge "$_v" "$AWG_TOOLS_MIN"
+}
+
+awg_kmod_version_ok() {
+  _v="${1%%-*}"
+  case "$_v" in
+    *.*.*.*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+awg_version_ok() {
+  case "$1" in
+    amneziawg-tools) awg_tools_version_ok "$2" ;;
+    kmod-amneziawg) awg_kmod_version_ok "$2" ;;
+    *) return 1 ;;
+  esac
+}
+
+pkg_installed_version() {
+  _name="$1"
+  if [ "$PM" = "opkg" ]; then
+    opkg list-installed 2>/dev/null | awk -v n="$_name" '$1==n {print $3; exit}'
+  else
+    apk info -e -v "$_name" 2>/dev/null | head -n1 | sed -n "s/^${_name}-//p"
+  fi
+}
+
+pkg_field() {
+  _file="$1"
+  _field="$2"
+  case "$_file" in
+    *.ipk)
+      _d="$(mktemp -d "$TMP/pkgmeta.XXXXXX")" || return 1
+      _out=""
+      if tar -xzf "$_file" -C "$_d" ./control.tar.gz 2>/dev/null || tar -xzf "$_file" -C "$_d" control.tar.gz 2>/dev/null; then
+        if [ -f "$_d/control.tar.gz" ]; then
+          if tar -xzf "$_d/control.tar.gz" -C "$_d" ./control 2>/dev/null || tar -xzf "$_d/control.tar.gz" -C "$_d" control 2>/dev/null; then
+            if [ -f "$_d/control" ]; then
+              _out="$(awk -v k="$_field" 'index($0,k":")==1 {v=substr($0,length(k)+3); print v; exit}' "$_d/control")"
+            fi
+          fi
+        fi
+      fi
+      rm -rf "$_d"
+      printf '%s\n' "$_out"
+      ;;
+    *.apk)
+      if command -v apk >/dev/null 2>&1; then
+        apk adbdump "$_file" 2>/dev/null | awk -v k="$_field" '
+          { line=$0; sub(/^[ \t]+/,"",line); name=line; sub(/:.*/,"",name); if (name==k || tolower(name)==tolower(k)) { sub(/^[^:]*:[ \t]*/,"",line); print line; exit } }'
+      fi
+      ;;
+  esac
+}
+
+add_sideload_dir() {
+  [ -n "$1" ] || return 0
+  case "$SIDELOAD_DIRS" in
+    *"|$1|"*) return 0 ;;
+  esac
+  SIDELOAD_DIRS="${SIDELOAD_DIRS}|$1|"
+}
+
+init_sideload_dirs() {
+  SIDELOAD_DIRS=""
+  add_sideload_dir "${WARP_TRANSPORT_SIDELOAD_DIR:-}"
+  case "$0" in
+    *.sh|*/*)
+      if [ -f "$0" ]; then
+        add_sideload_dir "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+      fi
+      ;;
+  esac
+  _cwd="$(pwd)"
+  add_sideload_dir "$_cwd"
+  add_sideload_dir "$_cwd/packages"
+}
+
+verify_sideload_checksum() {
+  _src="$1"
+  _sums="$(dirname "$_src")/SHA256SUMS"
+  _base="$(basename "$_src")"
+  _want="$(sha256sum "$_src" | awk '{print $1}')"
+  if [ -f "$_sums" ]; then
+    _exp="$(awk -v f="$_base" '$2==f {print $1; exit}' "$_sums")"
+    if [ -n "$_exp" ]; then
+      [ "$_exp" = "$_want" ] || die "SHA-256 локального пакета $_base не совпадает с $_sums"
+      ok_msg "SHA-256 $_base подтверждена по локальному SHA256SUMS"
+      return 0
+    fi
+  fi
+  skip_msg "SHA256SUMS рядом с $_base не найден — используется локальный файл"
+}
+
+sideload_pick_awg() {
+  _name="$1"
+  _dest="$2"
+  _oldifs=$IFS
+  IFS='|'
+  for _d in $SIDELOAD_DIRS; do
+    IFS=$_oldifs
+    for _f in "$_d"/${_name}_*.${EXT} "$_d"/${_name}.${EXT}; do
+      [ -f "$_f" ] || continue
+      _ver="$(pkg_field "$_f" Version)"
+      [ -n "$_ver" ] || continue
+      awg_version_ok "$_name" "$_ver" || continue
+      _arch="$(pkg_field "$_f" Architecture)"
+      [ -n "$_arch" ] || _arch="$(pkg_field "$_f" arch)"
+      if [ -n "$_arch" ] && [ "$_arch" != "$ARCH" ] && [ "$_arch" != "all" ]; then
+        continue
+      fi
+      if [ "$_name" = "kmod-amneziawg" ] && [ "$PM" = "opkg" ]; then
+        _deps="$(pkg_field "$_f" Depends)"
+        _kv="$(pkg_installed_version kernel)"
+        case "$_deps" in
+          *"kernel (=$_kv)"*) ;;
+          *) skip_msg "локальный $_f не подходит к ядру $_kv"; continue ;;
+        esac
+      fi
+      cp -f "$_f" "$_dest" || die "не удалось взять локальный пакет $_f"
+      verify_sideload_checksum "$_f"
+      SIDELOAD_SOURCE="$_f"
+      SIDELOAD_VERSION="$_ver"
+      IFS=$_oldifs
+      return 0
+    done
+  done
+  IFS=$_oldifs
+  return 1
+}
+
+sideload_pick_warp() {
+  _dest="$1"
+  _oldifs=$IFS
+  IFS='|'
+  for _d in $SIDELOAD_DIRS; do
+    IFS=$_oldifs
+    for _f in "$_d"/warp-transport_${VERSION}_*.${EXT}; do
+      [ -f "$_f" ] || continue
+      _ver="$(pkg_field "$_f" Version)"
+      [ "$_ver" = "$VERSION" ] || continue
+      _arch="$(pkg_field "$_f" Architecture)"
+      [ -n "$_arch" ] || _arch="$(pkg_field "$_f" arch)"
+      if [ -n "$_arch" ] && [ "$_arch" != "$ARCH" ] && [ "$_arch" != "all" ]; then
+        continue
+      fi
+      cp -f "$_f" "$_dest" || die "не удалось взять локальный пакет $_f"
+      verify_sideload_checksum "$_f"
+      SIDELOAD_SOURCE="$_f"
+      IFS=$_oldifs
+      return 0
+    done
+  done
+  IFS=$_oldifs
+  return 1
+}
+
+awg_check_requirements() {
+  step "Совместимость AmneziaWG"
+  AWG_BASE="https://github.com/${AWG_REPO}/releases/download/v$REL"
+  AWG_INSTALL_FILES=""
+  AWG_NEW="kmod-amneziawg amneziawg-tools"
+  for p in kmod-amneziawg amneziawg-tools; do
+    _iv="$(pkg_installed_version "$p")"
+    if [ -n "$_iv" ] && awg_version_ok "$p" "$_iv"; then
+      ok_msg "$p уже установлен: $_iv"
+      continue
+    fi
+    _dest="$TMP/${p}.${EXT}"
+    if sideload_pick_awg "$p" "$_dest"; then
+      ok_msg "$p из локальной подложки: $SIDELOAD_VERSION ($SIDELOAD_SOURCE)"
+      AWG_INSTALL_FILES="$AWG_INSTALL_FILES $_dest"
+      continue
+    fi
+    _asset="${p}_v${REL}_${ARCH}_${TGT}.${EXT}"
+    wait_msg "загрузка $p из репозитория для проверки версии"
+    if fetch "$AWG_BASE/$_asset" "$_dest"; then ok_msg "$p загружен"; else fail_msg "$p не загружен"; die "не удалось скачать $p из ${AWG_REPO} для ${REL}/${ARCH}/${TGT}"; fi
+    wait_msg "проверка SHA-256 $p"
+    if verify_github_asset "$AWG_REPO" "v${REL}" "$_asset" "$_dest"; then ok_msg "SHA-256 $p подтверждена"; fi
+    _ver="$(pkg_field "$_dest" Version)"
+    if [ -z "$_ver" ] || ! awg_version_ok "$p" "$_ver"; then
+      fail_msg "$p: версия ${_ver:-не определена} не поддерживает I1"
+      die "в репозитории ${AWG_REPO} для OpenWrt ${REL}/${ARCH}/${TGT} нет требуемой версии $p; установка остановлена до изменения системы"
+    fi
+    ok_msg "$p из репозитория: версия $_ver"
+    AWG_INSTALL_FILES="$AWG_INSTALL_FILES $_dest"
+  done
+}
+
 singbox_pkg_installed() {
   if [ "$PM" = "opkg" ]; then
     opkg list-installed 2>/dev/null | grep -q "^$1 "
@@ -515,6 +708,7 @@ fetch() {
 
 TMP="$(mktemp -d /tmp/wt-install.XXXXXX 2>/dev/null || echo /tmp/wt-install-$$)"
 mkdir -p "$TMP"
+init_sideload_dirs
 
 preserve_singbox_files() {
   PRESERVE_DIR="$TMP/singbox-preserve"
@@ -613,49 +807,26 @@ else
   die "не удалось получить preflight.conf"
 fi
 preflight_dependencies "$TMP/preflight.conf"
+awg_check_requirements
 
 step "Системные зависимости"
 install_packages ip-full firewall4 kmod-inet-diag kmod-tun kmod-nft-queue
 
 step "AmneziaWG"
-AWG_BASE="https://github.com/${AWG_REPO}/releases/download/v$REL"
-AWG_FILES=""
-AWG_NEW=""
-for p in kmod-amneziawg amneziawg-tools; do
-  installed=0
-  if [ "$PM" = "opkg" ]; then
-    opkg list-installed 2>/dev/null | grep -q "^$p " && installed=1
-  else
-    apk info -e "$p" >/dev/null 2>&1 && installed=1
-  fi
-  if [ "$installed" = "1" ]; then
-    ok_msg "$p уже установлен"
-    AWG_NEW="$AWG_NEW $p"
-    continue
-  fi
-  AWG_ASSET="${p}_v${REL}_${ARCH}_${TGT}.${EXT}"
-  wait_msg "загрузка $p"
-  if fetch "$AWG_BASE/${AWG_ASSET}" "$TMP/${p}.${EXT}"; then ok_msg "$p загружен"; else fail_msg "$p не загружен"; die "не удалось скачать $p для ${REL}/${ARCH}/${TGT}"; fi
-  wait_msg "проверка SHA-256 $p"
-  if verify_github_asset "$AWG_REPO" "v${REL}" "$AWG_ASSET" "$TMP/${p}.${EXT}"; then ok_msg "SHA-256 $p подтверждена"; fi
-  AWG_FILES="$AWG_FILES $TMP/${p}.${EXT}"
-  AWG_NEW="$AWG_NEW $p"
-done
-
-if [ -n "$AWG_FILES" ]; then
+if [ -n "$AWG_INSTALL_FILES" ]; then
   AWG_READY=0
   attempt=1
   while [ "$attempt" -le 3 ]; do
     wait_msg "установка пакетов AmneziaWG (попытка $attempt/3)"
     if [ "$PM" = opkg ]; then
-      if run_bounded "$NET_TIMEOUT" opkg install $AWG_FILES >>/tmp/wt-opkg-awg.log 2>&1; then
+      if run_bounded "$NET_TIMEOUT" opkg install $AWG_INSTALL_FILES >>/tmp/wt-opkg-awg.log 2>&1; then
         AWG_READY=1
         break
       fi
       fail_msg "установка пакетов AmneziaWG: попытка $attempt/3 не удалась"
       refresh_pm_lists || true
     else
-      if run_bounded "$NET_TIMEOUT" apk add --allow-untrusted $AWG_FILES >>/tmp/wt-apk-awg.log 2>&1; then
+      if run_bounded "$NET_TIMEOUT" apk add --allow-untrusted $AWG_INSTALL_FILES >>/tmp/wt-apk-awg.log 2>&1; then
         AWG_READY=1
         break
       fi
@@ -672,6 +843,8 @@ if [ -n "$AWG_FILES" ]; then
     fi
   fi
   ok_msg "пакеты AmneziaWG установлены"
+else
+  ok_msg "используются установленные пакеты AmneziaWG"
 fi
 if [ -n "$AWG_NEW" ]; then
   mkdir -p /etc/warp-transport
@@ -801,14 +974,18 @@ fi
 OUR_URL="${WARP_TRANSPORT_URL:-${RELEASE_URL}/warp-transport_${VERSION}_${ARCH}.${EXT}}"
 SUMS_URL="${WARP_TRANSPORT_SUMS_URL:-${RELEASE_URL}/SHA256SUMS}"
 step "Пакет warp-transport $VERSION"
-wait_msg "загрузка пакета warp-transport"
-if fetch "$OUR_URL" "$TMP/warp-transport.${EXT}"; then ok_msg "пакет warp-transport загружен"; else fail_msg "пакет warp-transport не загружен"; die "не удалось скачать пакет warp-transport: $OUR_URL"; fi
-wait_msg "загрузка SHA256SUMS"
-if fetch "$SUMS_URL" "$TMP/SHA256SUMS"; then ok_msg "SHA256SUMS загружен"; else fail_msg "SHA256SUMS не загружен"; die "не удалось скачать SHA256SUMS: $SUMS_URL"; fi
-EXPECTED="$(awk -v f="warp-transport_${VERSION}_${ARCH}.${EXT}" '$2==f {print $1; exit}' "$TMP/SHA256SUMS")"
-ACTUAL="$(sha256sum "$TMP/warp-transport.${EXT}" | awk '{print $1}')"
-[ -n "$EXPECTED" ] || die "в SHA256SUMS нет пакета warp-transport_${VERSION}_${ARCH}.${EXT}"
-if [ "$EXPECTED" = "$ACTUAL" ]; then ok_msg "SHA-256 warp-transport подтверждена"; else fail_msg "SHA-256 warp-transport не совпадает"; die "контрольная сумма warp-transport не совпадает"; fi
+if sideload_pick_warp "$TMP/warp-transport.${EXT}"; then
+  ok_msg "пакет warp-transport взят из локальной подложки: $SIDELOAD_SOURCE"
+else
+  wait_msg "загрузка пакета warp-transport"
+  if fetch "$OUR_URL" "$TMP/warp-transport.${EXT}"; then ok_msg "пакет warp-transport загружен"; else fail_msg "пакет warp-transport не загружен"; die "не удалось скачать пакет warp-transport: $OUR_URL"; fi
+  wait_msg "загрузка SHA256SUMS"
+  if fetch "$SUMS_URL" "$TMP/SHA256SUMS"; then ok_msg "SHA256SUMS загружен"; else fail_msg "SHA256SUMS не загружен"; die "не удалось скачать SHA256SUMS: $SUMS_URL"; fi
+  EXPECTED="$(awk -v f="warp-transport_${VERSION}_${ARCH}.${EXT}" '$2==f {print $1; exit}' "$TMP/SHA256SUMS")"
+  ACTUAL="$(sha256sum "$TMP/warp-transport.${EXT}" | awk '{print $1}')"
+  [ -n "$EXPECTED" ] || die "в SHA256SUMS нет пакета warp-transport_${VERSION}_${ARCH}.${EXT}"
+  if [ "$EXPECTED" = "$ACTUAL" ]; then ok_msg "SHA-256 warp-transport подтверждена"; else fail_msg "SHA-256 warp-transport не совпадает"; die "контрольная сумма warp-transport не совпадает"; fi
+fi
 
 if [ "$PM" = "opkg" ]; then
   wait_msg "установка пакета warp-transport"
