@@ -484,23 +484,12 @@ if [ -n "$AWG_FILES" ]; then
   fi
 fi
 
-dep_attempt=1
-while [ "$dep_attempt" -le 3 ]; do
-  if [ "$PM" = opkg ]; then
-    opkg list-installed 2>/dev/null | grep -q '^kmod-crypto-lib-curve25519 ' && break
-    run_bounded "$NET_TIMEOUT" opkg install kmod-crypto-lib-curve25519 >>/tmp/wt-opkg-awg.log 2>&1 && break
-    run_bounded "$NET_TIMEOUT" opkg update >/dev/null 2>&1 || true
-  else
-    apk info -e kmod-crypto-lib-curve25519 >/dev/null 2>&1 && break
-    run_bounded "$NET_TIMEOUT" apk add kmod-crypto-lib-curve25519 >>/tmp/wt-apk-awg.log 2>&1 && break
-    run_bounded "$NET_TIMEOUT" apk update >/dev/null 2>&1 || true
-  fi
-  dep_attempt=$((dep_attempt + 1))
-done
 if [ "$PM" = opkg ]; then
-  opkg list-installed 2>/dev/null | grep -q '^kmod-crypto-lib-curve25519 ' || die "не удалось установить зависимость kmod-crypto-lib-curve25519"
+  AWG_DEPS="$(opkg info kmod-amneziawg 2>/dev/null | sed -n 's/^Depends: //p' | tr ' ' '\n' | tr -d ',' | grep '^kmod-' | sort -u | tr '\n' ' ')"
+  [ -n "$AWG_DEPS" ] || die "не удалось определить зависимости kmod-amneziawg"
+  install_packages $AWG_DEPS
 else
-  apk info -e kmod-crypto-lib-curve25519 >/dev/null 2>&1 || die "не удалось установить зависимость kmod-crypto-lib-curve25519"
+  install_packages kmod-crypto-lib-curve25519
 fi
 if command -v modprobe >/dev/null 2>&1; then
   modprobe amneziawg >/dev/null 2>&1 || die "модуль ядра amneziawg не загрузился; проверьте kmod-amneziawg под текущее ядро"
