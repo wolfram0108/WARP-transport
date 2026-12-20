@@ -14,12 +14,6 @@ wget -qO- https://raw.githubusercontent.com/wolfram0108/WARP-transport/master/in
 
 Установщик показывает этапы работы и результаты проверок. Недостающие пакеты и модули ставятся автоматически; если доступ к Cloudflare закрыт, установка останавливается до загрузки транспорта.
 
-Если `sing-box` уже установлен и поддерживает AmneziaWG, он используется повторно. Неподходящий `sing-box` можно заменить на `sing-box-extended`:
-
-```sh
-wget -qO- https://raw.githubusercontent.com/wolfram0108/WARP-transport/master/install.sh | WARP_TRANSPORT_UPGRADE_SINGBOX=1 sh
-```
-
 Повторный запуск установки обновляет службу до актуальной версии.
 
 ## Удаление
