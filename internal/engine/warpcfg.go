@@ -20,6 +20,7 @@ type WarpFile struct {
 	MTU      int                        `json:"mtu"`
 	Amnezia  map[string]json.RawMessage `json:"amnezia"`
 	Sessions map[string]WarpSession     `json:"sessions"`
+	IssuedAt string                     `json:"issued_at,omitempty"`
 }
 
 func LoadWarpFile() (*WarpFile, error) {

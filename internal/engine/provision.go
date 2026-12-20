@@ -14,6 +14,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,7 +59,7 @@ func ensureBaseFiles() {
 	}
 }
 
-func newWarpRegistrationClient() *http.Client {
+func newWarpRegistrationClientFor(proxyPort int) *http.Client {
 	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
 	transport := &http.Transport{
 		Proxy:                 nil,
@@ -69,8 +70,13 @@ func newWarpRegistrationClient() *http.Client {
 		IdleConnTimeout:       30 * time.Second,
 		ExpectContinueTimeout: time.Second,
 	}
+	if proxyPort > 0 {
+		transport.Proxy = http.ProxyURL(&url.URL{Scheme: "socks5", Host: fmt.Sprintf("127.0.0.1:%d", proxyPort)})
+	}
 	return &http.Client{Transport: transport, Timeout: 25 * time.Second}
 }
+
+func newWarpRegistrationClient() *http.Client { return newWarpRegistrationClientFor(0) }
 
 func registerWarpSessionWith(client *http.Client, endpoint string) (WarpSession, error) {
 	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
@@ -118,8 +124,8 @@ func registerWarpSessionWith(client *http.Client, endpoint string) (WarpSession,
 	}, nil
 }
 
-func registerWarpSession(endpoints []string) (WarpSession, error) {
-	client := newWarpRegistrationClient()
+func registerWarpSession(endpoints []string, proxyPort int) (WarpSession, error) {
+	client := newWarpRegistrationClientFor(proxyPort)
 	defer client.CloseIdleConnections()
 	var lastErr error
 	for _, endpoint := range endpoints {
@@ -198,12 +204,7 @@ func isTimeoutError(err error) bool {
 	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
-func ensureWarpProfiles(s store.Settings) error {
-	path := filepath.Join(store.Dir, "warp.json")
-	if _, err := os.Stat(path); err == nil {
-		return nil
-	}
-	log.Printf("warp.json отсутствует: регистрируем WARP-профили a, b, probe")
+func registerWarpProfiles(s store.Settings, proxyPort int) (map[string]WarpSession, error) {
 	sessions := map[string]WarpSession{}
 	type registration struct {
 		name string
@@ -221,7 +222,7 @@ func ensureWarpProfiles(s store.Settings) error {
 			var session WarpSession
 			var err error
 			for attempt := 1; attempt <= attempts; attempt++ {
-				session, err = registerWarpSession(s.ProvisionURLs)
+				session, err = registerWarpSession(s.ProvisionURLs, proxyPort)
 				if err == nil || isTimeoutError(err) {
 					break
 				}
@@ -242,28 +243,52 @@ func ensureWarpProfiles(s store.Settings) error {
 		log.Printf("WARP-профиль %s зарегистрирован", r.name)
 	}
 	if firstErr != nil {
-		return firstErr
+		return nil, firstErr
+	}
+	return sessions, nil
+}
+
+func saveWarpProfiles(s store.Settings, sessions map[string]WarpSession) (*WarpFile, error) {
+	path := filepath.Join(store.Dir, "warp.json")
+	amnezia := map[string]any{
+		"jc": s.AmneziaJC, "jmin": s.AmneziaJmin, "jmax": s.AmneziaJmax,
+		"h1": s.AmneziaH1, "h2": s.AmneziaH2, "h3": s.AmneziaH3, "h4": s.AmneziaH4,
+	}
+	if s.AmneziaI1 != "" {
+		amnezia["i1"] = s.AmneziaI1
 	}
 	w := map[string]any{
-		"mtu": s.MTU,
-		"amnezia": map[string]any{
-			"jc": s.AmneziaJC, "jmin": s.AmneziaJmin, "jmax": s.AmneziaJmax,
-			"h1": s.AmneziaH1, "h2": s.AmneziaH2, "h3": s.AmneziaH3, "h4": s.AmneziaH4,
-		},
-		"sessions": sessions,
+		"mtu":       s.MTU,
+		"amnezia":   amnezia,
+		"sessions":  sessions,
+		"issued_at": time.Now().UTC().Format(time.RFC3339),
 	}
 	b, err := json.MarshalIndent(w, "", "  ")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, append(b, '\n'), 0600); err != nil {
-		return err
+		return nil, err
 	}
 	_ = os.Chmod(tmp, 0600)
 	if err := os.Rename(tmp, path); err != nil {
-		return err
+		return nil, err
 	}
 	log.Printf("WARP-профили сохранены в %s (0600)", path)
-	return nil
+	return LoadWarpFile()
+}
+
+func ensureWarpProfiles(s store.Settings) error {
+	path := filepath.Join(store.Dir, "warp.json")
+	if _, err := os.Stat(path); err == nil {
+		return nil
+	}
+	log.Printf("warp.json отсутствует: регистрируем WARP-профили a, b, probe")
+	sessions, err := registerWarpProfiles(s, 0)
+	if err != nil {
+		return err
+	}
+	_, err = saveWarpProfiles(s, sessions)
+	return err
 }

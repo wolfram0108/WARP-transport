@@ -105,6 +105,7 @@ type childProc struct {
 type provisionResult struct {
 	warp *WarpFile
 	err  error
+	path string
 }
 
 type vlessProbe struct {
@@ -166,6 +167,11 @@ type Daemon struct {
 	provisionErr  string
 	provisionNext time.Time
 	provisionCh   chan provisionResult
+	refreshCh     chan provisionResult
+	refreshing    bool
+	refreshNext   time.Time
+	refreshErr    string
+	refreshPath   string
 }
 
 func New(appVersion string) (*Daemon, error) {
@@ -198,6 +204,18 @@ func New(appVersion string) (*Daemon, error) {
 		warp = &WarpFile{MTU: settings.MTU, Amnezia: map[string]json.RawMessage{}, Sessions: map[string]WarpSession{}}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	refreshNext := time.Time{}
+	if seconds := settings.ProvisionRefreshSeconds; seconds > 0 && warpProfilesReady(warp) {
+		issued := time.Now()
+		if warp.IssuedAt != "" {
+			if t, err := time.Parse(time.RFC3339, warp.IssuedAt); err == nil {
+				issued = t
+			}
+		} else if fi, err := os.Stat(filepath.Join(store.Dir, "warp.json")); err == nil {
+			issued = fi.ModTime()
+		}
+		refreshNext = issued.Add(time.Duration(seconds) * time.Second)
+	}
 	d := &Daemon{
 		appVersion: appVersion,
 		state:      st, settings: settings, warp: warp,
@@ -210,6 +228,8 @@ func New(appVersion string) (*Daemon, error) {
 		kernel: NewKernel(warp, settings), subs: map[chan []byte]struct{}{},
 		wake: make(chan struct{}, 1), ctx: ctx, cancel: cancel,
 		provisionCh: make(chan provisionResult, 1),
+		refreshCh:   make(chan provisionResult, 1),
+		refreshNext: refreshNext,
 	}
 	h, herr := history.New(store.HistoryDir)
 	if herr != nil {
@@ -284,6 +304,88 @@ func (d *Daemon) startProvisioningIfNeeded() {
 			w, err = LoadWarpFile()
 		}
 		d.provisionCh <- provisionResult{warp: w, err: err}
+		d.signalWake()
+	}()
+}
+
+func refreshInterval(s store.Settings) time.Duration {
+	seconds := s.ProvisionRefreshSeconds
+	if seconds <= 0 {
+		seconds = store.DefaultSettings().ProvisionRefreshSeconds
+	}
+	if seconds <= 0 {
+		seconds = 21600
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+func (d *Daemon) pollRefresh() {
+	select {
+	case res := <-d.refreshCh:
+		d.opMu.Lock()
+		d.mu.Lock()
+		d.refreshing = false
+		now := time.Now()
+		if res.err != nil || res.warp == nil {
+			if res.err != nil {
+				d.refreshErr = res.err.Error()
+			} else {
+				d.refreshErr = "warp.json не содержит профили a, b, probe"
+			}
+			d.refreshNext = now.Add(provisionRetryInterval(d.settings))
+			log.Printf("WARP refresh failed (%s): %s", res.path, d.refreshErr)
+		} else {
+			d.warp = res.warp
+			d.kernel.SetWarp(res.warp)
+			d.ifaceUp = map[string]bool{}
+			d.ifaceEndpoint = map[string]string{}
+			d.provisioning = false
+			d.provisionErr = ""
+			d.refreshErr = ""
+			d.refreshPath = res.path
+			d.refreshNext = now.Add(refreshInterval(d.settings))
+			d.health = "starting"
+			d.healthMsg = "Применение обновлённых WARP-профилей"
+			d.checked = now.UTC().Format(time.RFC3339)
+			log.Printf("WARP profiles refreshed via %s; next refresh %s", res.path, d.refreshNext.UTC().Format(time.RFC3339))
+		}
+		d.publishLocked()
+		d.mu.Unlock()
+		d.opMu.Unlock()
+	default:
+	}
+}
+
+func (d *Daemon) maybeStartRefresh() {
+	d.mu.Lock()
+	if d.refreshing || !d.enabled || !warpProfilesReady(d.warp) || d.refreshNext.IsZero() || time.Now().Before(d.refreshNext) {
+		d.mu.Unlock()
+		return
+	}
+	d.refreshing = true
+	d.refreshErr = ""
+	s := d.settings
+	canTunnel := d.health == "up" && d.sb != nil && d.activeID != ""
+	d.mu.Unlock()
+	go func() {
+		sessions, err := registerWarpProfiles(s, 0)
+		path := "direct"
+		if err != nil && canTunnel {
+			log.Printf("WARP refresh direct failed: %v; retrying via active tunnel", err)
+			sessions, err = registerWarpProfiles(s, s.ProxyPort)
+			path = "tunnel"
+		}
+		if err != nil {
+			d.refreshCh <- provisionResult{err: err, path: path}
+			d.signalWake()
+			return
+		}
+		warpPath := filepath.Join(store.Dir, "warp.json")
+		if old, readErr := os.ReadFile(warpPath); readErr == nil {
+			_ = os.WriteFile(warpPath+".prev", old, 0600)
+		}
+		w, err := saveWarpProfiles(s, sessions)
+		d.refreshCh <- provisionResult{warp: w, err: err, path: path}
 		d.signalWake()
 	}()
 }
@@ -518,7 +620,9 @@ func (d *Daemon) Run(ctx context.Context) {
 	defer ticker.Stop()
 	for {
 		d.pollProvisioning()
+		d.pollRefresh()
 		d.startProvisioningIfNeeded()
+		d.maybeStartRefresh()
 		d.mu.Lock()
 		enabled := d.enabled
 		d.mu.Unlock()

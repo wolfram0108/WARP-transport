@@ -36,43 +36,45 @@ const (
 )
 
 type Settings struct {
-	ProxyPort             int
-	DNSListen             string
-	DNSListenPort         int
-	CheckInterval         int
-	FailThreshold         int
-	MTU                   int
-	LogMaxBytes           int64
-	LogKeep               int
-	AvailabilityMaxBytes  int64
-	AvailabilityKeep      int
-	ProvisionURLs         []string
-	ProvisionRetrySeconds int
-	ProvisionAttempts     int
-	WarpEndpointHost      string
-	WarpEndpointPorts     string
-	ClashAPIController    string
-	MeasurePort           int
-	ProbeHealthURL        string
-	ProbeSpeedURL         string
-	SingBoxBin            string
-	IfaceA                string
-	IfaceB                string
-	TableA                string
-	TableB                string
-	MarkA                 string
-	MarkB                 string
-	PrefA                 string
-	PrefB                 string
-	RouteMarkA            int
-	RouteMarkB            int
-	AmneziaJC             int
-	AmneziaJmin           int
-	AmneziaJmax           int
-	AmneziaH1             int
-	AmneziaH2             int
-	AmneziaH3             int
-	AmneziaH4             int
+	ProxyPort               int
+	DNSListen               string
+	DNSListenPort           int
+	CheckInterval           int
+	FailThreshold           int
+	MTU                     int
+	LogMaxBytes             int64
+	LogKeep                 int
+	AvailabilityMaxBytes    int64
+	AvailabilityKeep        int
+	ProvisionURLs           []string
+	ProvisionRetrySeconds   int
+	ProvisionAttempts       int
+	ProvisionRefreshSeconds int
+	WarpEndpointHost        string
+	WarpEndpointPorts       string
+	ClashAPIController      string
+	MeasurePort             int
+	ProbeHealthURL          string
+	ProbeSpeedURL           string
+	SingBoxBin              string
+	IfaceA                  string
+	IfaceB                  string
+	TableA                  string
+	TableB                  string
+	MarkA                   string
+	MarkB                   string
+	PrefA                   string
+	PrefB                   string
+	RouteMarkA              int
+	RouteMarkB              int
+	AmneziaJC               int
+	AmneziaJmin             int
+	AmneziaJmax             int
+	AmneziaH1               int
+	AmneziaH2               int
+	AmneziaH3               int
+	AmneziaH4               int
+	AmneziaI1               string
 }
 
 func DefaultSettings() Settings {
@@ -201,6 +203,10 @@ func parseSettings(r io.Reader, s Settings) Settings {
 			if n > 0 {
 				s.ProvisionAttempts = n
 			}
+		case "PROVISION_REFRESH_SECONDS":
+			if n > 0 {
+				s.ProvisionRefreshSeconds = n
+			}
 		case "WARP_ENDPOINT_HOST":
 			if v != "" {
 				s.WarpEndpointHost = v
@@ -296,6 +302,10 @@ func parseSettings(r io.Reader, s Settings) Settings {
 		case "AMNEZIA_H4":
 			if n > 0 {
 				s.AmneziaH4 = n
+			}
+		case "AMNEZIA_I1":
+			if v != "" {
+				s.AmneziaI1 = v
 			}
 		}
 	}
