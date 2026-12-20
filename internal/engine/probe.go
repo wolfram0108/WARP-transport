@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,13 +19,9 @@ import (
 	"warp-transport/internal/store"
 )
 
-const (
-	clashAPI    = "http://127.0.0.1:19090"
-	measurePort = 18083
-)
-
-func clashDelay(ctx context.Context, tag string) (int, bool) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, clashAPI+"/proxies/"+url.PathEscape(tag)+"/delay?timeout=5000&url=http%3A%2F%2Fcp.cloudflare.com%2Fgenerate_204", nil)
+func clashDelay(ctx context.Context, s store.Settings, tag string) (int, bool) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		s.ClashAPIURL()+"/proxies/"+url.PathEscape(tag)+"/delay?timeout=5000&url="+url.QueryEscape(s.ProbeHealthURL), nil)
 	if err != nil {
 		return 0, false
 	}
@@ -48,9 +43,9 @@ func clashDelay(ctx context.Context, tag string) (int, bool) {
 	return out.Delay, true
 }
 
-func selectorSet(ctx context.Context, tag string) error {
+func selectorSet(ctx context.Context, s store.Settings, tag string) error {
 	body := strings.NewReader(fmt.Sprintf(`{"name":%q}`, tag))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, clashAPI+"/proxies/auto", body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, s.ClashAPIURL()+"/proxies/auto", body)
 	if err != nil {
 		return err
 	}
@@ -112,23 +107,23 @@ func speedMetrics(n int64, elapsed time.Duration) (float64, float64) {
 	return bytesPerSec, float64(n) * 8 / 1000000 / seconds
 }
 
-func measureEndpoint(ctx context.Context, w *WarpFile, endpoint string, v *VLESS) model.ChannelResult {
-	cfg, err := renderRankConfig(w, endpoint, v)
+func measureEndpoint(ctx context.Context, w *WarpFile, endpoint string, v *VLESS, s store.Settings) model.ChannelResult {
+	cfg, err := renderRankConfig(w, endpoint, v, s)
 	if err != nil {
 		return model.ChannelResult{Endpoint: endpoint, Error: "config", Checked: time.Now().UTC().Format(time.RFC3339)}
 	}
-	return measureWithConfig(ctx, cfg, endpoint)
+	return measureWithConfig(ctx, cfg, endpoint, s)
 }
 
-func measureLiveEndpoint(ctx context.Context, slot, endpoint string, v *VLESS) model.ChannelResult {
-	cfg, err := renderLiveConfig(v, slot)
+func measureLiveEndpoint(ctx context.Context, slot, endpoint string, v *VLESS, s store.Settings) model.ChannelResult {
+	cfg, err := renderLiveConfig(v, slot, s)
 	if err != nil {
 		return model.ChannelResult{Endpoint: endpoint, Error: "config", Checked: time.Now().UTC().Format(time.RFC3339)}
 	}
-	return measureWithConfig(ctx, cfg, endpoint)
+	return measureWithConfig(ctx, cfg, endpoint, s)
 }
 
-func measureWithConfig(ctx context.Context, cfg []byte, endpoint string) (res model.ChannelResult) {
+func measureWithConfig(ctx context.Context, cfg []byte, endpoint string, s store.Settings) (res model.ChannelResult) {
 	res.Endpoint = endpoint
 	defer func() {
 		res.Checked = time.Now().UTC().Format(time.RFC3339)
@@ -140,7 +135,7 @@ func measureWithConfig(ctx context.Context, cfg []byte, endpoint string) (res mo
 		return res
 	}
 	defer os.Remove(rankPath)
-	cmd := exec.Command("/usr/bin/sing-box", "run", "-c", rankPath)
+	cmd := exec.Command(s.SingBoxBin, "run", "-c", rankPath)
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	if err := cmd.Start(); err != nil {
@@ -155,7 +150,7 @@ func measureWithConfig(ctx context.Context, cfg []byte, endpoint string) (res mo
 			killProcess(cmd, done)
 		}
 	}()
-	if err := waitTCPPort(ctx, fmt.Sprintf("127.0.0.1:%d", measurePort), 10*time.Second, done); err != nil {
+	if err := waitTCPPort(ctx, fmt.Sprintf("127.0.0.1:%d", s.MeasurePort), 10*time.Second, done); err != nil {
 		if ctx.Err() != nil {
 			res.Error = "canceled"
 		} else {
@@ -163,10 +158,9 @@ func measureWithConfig(ctx context.Context, cfg []byte, endpoint string) (res mo
 		}
 		return res
 	}
-	proxyURL, _ := url.Parse(fmt.Sprintf("socks5://127.0.0.1:%d", measurePort))
+	proxyURL, _ := url.Parse(fmt.Sprintf("socks5://127.0.0.1:%d", s.MeasurePort))
 	transport := &http.Transport{
 		Proxy:               http.ProxyURL(proxyURL),
-		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
 		TLSHandshakeTimeout: 3 * time.Second,
 		DisableKeepAlives:   false,
 		ForceAttemptHTTP2:   false,
@@ -175,7 +169,7 @@ func measureWithConfig(ctx context.Context, cfg []byte, endpoint string) (res mo
 	defer transport.CloseIdleConnections()
 
 	warmCtx, warmCancel := context.WithTimeout(ctx, 6*time.Second)
-	warmURL := fmt.Sprintf("https://speed.cloudflare.com/__down?bytes=%d", model.SpeedWarmupBytes)
+	warmURL := fmt.Sprintf(s.ProbeSpeedURL, model.SpeedWarmupBytes)
 	warmReq, err := http.NewRequestWithContext(warmCtx, http.MethodGet, warmURL, nil)
 	if err != nil {
 		warmCancel()
@@ -230,7 +224,7 @@ func measureWithConfig(ctx context.Context, cfg []byte, endpoint string) (res mo
 	}
 
 	speedCtx, speedCancel := context.WithTimeout(ctx, 15*time.Second)
-	speedURL := fmt.Sprintf("https://speed.cloudflare.com/__down?bytes=%d", model.SpeedTestBytes)
+	speedURL := fmt.Sprintf(s.ProbeSpeedURL, model.SpeedTestBytes)
 	speedReq, err := http.NewRequestWithContext(speedCtx, http.MethodGet, speedURL, nil)
 	if err != nil {
 		speedCancel()

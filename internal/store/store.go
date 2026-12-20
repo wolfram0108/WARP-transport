@@ -3,9 +3,11 @@ package store
 import (
 	"bufio"
 	"crypto/rand"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -16,6 +18,12 @@ import (
 	"warp-transport/internal/model"
 )
 
+//go:embed defaults.conf
+var defaultConfig string
+
+//go:embed preflight.conf
+var preflightConfig string
+
 const (
 	Dir                 = "/etc/warp-transport"
 	RunDir              = "/var/run/warp-transport"
@@ -24,38 +32,113 @@ const (
 	HistoryDir          = "/etc/warp-transport/history"
 	UIJSON              = "/etc/warp-transport/ui.json"
 	StateFile           = "/etc/warp-transport/state.json"
+	EndpointsSeed       = "/usr/share/warp-transport/endpoints"
 )
 
 type Settings struct {
-	ProxyPort            int
-	DNSListen            string
-	DNSListenPort        int
-	CheckInterval        int
-	FailThreshold        int
-	MTU                  int
-	LogMaxBytes          int64
-	LogKeep              int
-	AvailabilityMaxBytes int64
-	AvailabilityKeep     int
+	ProxyPort             int
+	DNSListen             string
+	DNSListenPort         int
+	CheckInterval         int
+	FailThreshold         int
+	MTU                   int
+	LogMaxBytes           int64
+	LogKeep               int
+	AvailabilityMaxBytes  int64
+	AvailabilityKeep      int
+	ProvisionURL          string
+	ProvisionRetrySeconds int
+	ProvisionAttempts     int
+	ClashAPIController    string
+	MeasurePort           int
+	ProbeHealthURL        string
+	ProbeSpeedURL         string
+	SingBoxBin            string
+	IfaceA                string
+	IfaceB                string
+	TableA                string
+	TableB                string
+	MarkA                 string
+	MarkB                 string
+	PrefA                 string
+	PrefB                 string
+	RouteMarkA            int
+	RouteMarkB            int
+	AmneziaJC             int
+	AmneziaJmin           int
+	AmneziaJmax           int
+	AmneziaH1             int
+	AmneziaH2             int
+	AmneziaH3             int
+	AmneziaH4             int
 }
 
 func DefaultSettings() Settings {
-	return Settings{
-		ProxyPort: 10810, CheckInterval: 3, FailThreshold: 2, MTU: 1280,
-		DNSListen: "127.0.0.53", DNSListenPort: 53,
-		LogMaxBytes: 512 * 1024, LogKeep: 3,
-		AvailabilityMaxBytes: 512 * 1024, AvailabilityKeep: 3,
+	s := parseSettings(strings.NewReader(defaultConfig), Settings{})
+	for _, dep := range PreflightEntries() {
+		if dep.Name == "cloudflare_control" {
+			s.ProvisionURL = dep.Target
+			break
+		}
 	}
+	return s
+}
+
+type PreflightDependency struct {
+	Type      string
+	Name      string
+	Target    string
+	Timeout   int
+	Condition string
+	Attempts  int
+}
+
+func PreflightEntries() []PreflightDependency {
+	var out []PreflightDependency
+	sc := bufio.NewScanner(strings.NewReader(preflightConfig))
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		parts := strings.Split(line, "|")
+		if len(parts) < 5 {
+			continue
+		}
+		timeout, _ := strconv.Atoi(parts[3])
+		if timeout <= 0 {
+			timeout = 10
+		}
+		attempts := 1
+		if len(parts) > 5 {
+			if n, err := strconv.Atoi(parts[5]); err == nil && n > 0 {
+				attempts = n
+			}
+		}
+		out = append(out, PreflightDependency{
+			Type: parts[0], Name: parts[1], Target: parts[2], Timeout: timeout, Condition: parts[4], Attempts: attempts,
+		})
+	}
+	return out
+}
+
+func DefaultsConfig() string { return defaultConfig }
+
+func (s Settings) ClashAPIURL() string {
+	return "http://" + s.ClashAPIController
 }
 
 func LoadSettings() Settings {
-	s := DefaultSettings()
 	f, err := os.Open(filepath.Join(Dir, "config"))
 	if err != nil {
-		return s
+		return DefaultSettings()
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(f)
+	return parseSettings(f, DefaultSettings())
+}
+
+func parseSettings(r io.Reader, s Settings) Settings {
+	sc := bufio.NewScanner(r)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -108,6 +191,106 @@ func LoadSettings() Settings {
 		case "AVAIL_LOG_KEEP":
 			if n > 0 {
 				s.AvailabilityKeep = n
+			}
+		case "PROVISION_URL":
+			if v != "" {
+				s.ProvisionURL = v
+			}
+		case "PROVISION_RETRY_SECONDS":
+			if n > 0 {
+				s.ProvisionRetrySeconds = n
+			}
+		case "PROVISION_ATTEMPTS":
+			if n > 0 {
+				s.ProvisionAttempts = n
+			}
+		case "CLASH_API_CONTROLLER":
+			if v != "" {
+				s.ClashAPIController = v
+			}
+		case "MEASURE_PORT":
+			if n > 0 && n < 65536 {
+				s.MeasurePort = n
+			}
+		case "PROBE_HEALTH_URL":
+			if v != "" {
+				s.ProbeHealthURL = v
+			}
+		case "PROBE_SPEED_URL":
+			if v != "" {
+				s.ProbeSpeedURL = v
+			}
+		case "SING_BOX_BIN":
+			if v != "" {
+				s.SingBoxBin = v
+			}
+		case "IFACE_A":
+			if v != "" {
+				s.IfaceA = v
+			}
+		case "IFACE_B":
+			if v != "" {
+				s.IfaceB = v
+			}
+		case "TABLE_A":
+			if v != "" {
+				s.TableA = v
+			}
+		case "TABLE_B":
+			if v != "" {
+				s.TableB = v
+			}
+		case "MARK_A":
+			if v != "" {
+				s.MarkA = v
+			}
+		case "MARK_B":
+			if v != "" {
+				s.MarkB = v
+			}
+		case "PREF_A":
+			if v != "" {
+				s.PrefA = v
+			}
+		case "PREF_B":
+			if v != "" {
+				s.PrefB = v
+			}
+		case "ROUTE_MARK_A":
+			if n > 0 {
+				s.RouteMarkA = n
+			}
+		case "ROUTE_MARK_B":
+			if n > 0 {
+				s.RouteMarkB = n
+			}
+		case "AMNEZIA_JC":
+			if n > 0 {
+				s.AmneziaJC = n
+			}
+		case "AMNEZIA_JMIN":
+			if n > 0 {
+				s.AmneziaJmin = n
+			}
+		case "AMNEZIA_JMAX":
+			if n > 0 {
+				s.AmneziaJmax = n
+			}
+		case "AMNEZIA_H1":
+			if n > 0 {
+				s.AmneziaH1 = n
+			}
+		case "AMNEZIA_H2":
+			if n > 0 {
+				s.AmneziaH2 = n
+			}
+		case "AMNEZIA_H3":
+			if n > 0 {
+				s.AmneziaH3 = n
+			}
+		case "AMNEZIA_H4":
+			if n > 0 {
+				s.AmneziaH4 = n
 			}
 		}
 	}
@@ -289,7 +472,7 @@ func SaveChannels(results []model.ChannelResult) error {
 	}
 	f := model.ChannelsFile{
 		Updated: time.Now().UTC().Format(time.RFC3339),
-		Test:    fmt.Sprintf("https://speed.cloudflare.com/__down?bytes=%d (after %d KiB warm-up, body-only)", model.SpeedTestBytes, model.SpeedWarmupBytes/1024),
+		Test:    fmt.Sprintf(DefaultSettings().ProbeSpeedURL+" (after %d KiB warm-up, body-only)", model.SpeedTestBytes, model.SpeedWarmupBytes/1024),
 		Bytes:   model.SpeedTestBytes,
 		Results: sorted,
 	}

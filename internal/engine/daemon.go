@@ -82,17 +82,28 @@ type ConnectionInfo struct {
 	Raw          string `json:"raw"`
 }
 
+type ProvisionInfo struct {
+	State   string `json:"state"`
+	Message string `json:"message,omitempty"`
+}
+
 type Snapshot struct {
-	Version    string         `json:"version"`
-	Transport  TransportInfo  `json:"transport"`
-	Warp       WarpInfo       `json:"warp"`
-	Vless      []VlessInfo    `json:"vless"`
-	Connection ConnectionInfo `json:"connection"`
+	Version      string         `json:"version"`
+	Transport    TransportInfo  `json:"transport"`
+	Provisioning ProvisionInfo  `json:"provisioning"`
+	Warp         WarpInfo       `json:"warp"`
+	Vless        []VlessInfo    `json:"vless"`
+	Connection   ConnectionInfo `json:"connection"`
 }
 
 type childProc struct {
 	cmd  *exec.Cmd
 	done chan struct{}
+	err  error
+}
+
+type provisionResult struct {
+	warp *WarpFile
 	err  error
 }
 
@@ -151,13 +162,15 @@ type Daemon struct {
 	ctx           context.Context
 	cancel        context.CancelFunc
 	lastPublished []byte
+	provisioning  bool
+	provisionErr  string
+	provisionNext time.Time
+	provisionCh   chan provisionResult
 }
 
 func New(appVersion string) (*Daemon, error) {
 	ensureBaseFiles()
-	if err := ensureWarpProfiles(); err != nil {
-		log.Printf("WARP provisioning: %v", err)
-	}
+	settings := store.LoadSettings()
 	_, statErr := os.Stat(store.StateFile)
 	freshState := os.IsNotExist(statErr)
 	st, err := store.LoadState()
@@ -181,20 +194,21 @@ func New(appVersion string) (*Daemon, error) {
 	warp, err := LoadWarpFile()
 	if err != nil {
 		log.Printf("warp.json: %v", err)
-		warp = &WarpFile{MTU: 1280, Amnezia: map[string]json.RawMessage{}, Sessions: map[string]WarpSession{}}
+		warp = &WarpFile{MTU: settings.MTU, Amnezia: map[string]json.RawMessage{}, Sessions: map[string]WarpSession{}}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &Daemon{
 		appVersion: appVersion,
-		state:      st, settings: store.LoadSettings(), warp: warp,
+		state:      st, settings: settings, warp: warp,
 		endpoints: store.ReadEndpoints(), channels: map[string]model.ChannelResult{},
 		probes: map[string]map[string]bool{}, slotOK: map[string]bool{},
 		telemetryTried: map[string]time.Time{},
 		health:         "starting", healthMsg: "Запуск транспорта",
 		enabled: true, autostart: autostartEnabled(),
 		ifaceUp: map[string]bool{}, ifaceEndpoint: map[string]string{},
-		kernel: NewKernel(warp), subs: map[chan []byte]struct{}{},
+		kernel: NewKernel(warp, settings), subs: map[chan []byte]struct{}{},
 		wake: make(chan struct{}, 1), ctx: ctx, cancel: cancel,
+		provisionCh: make(chan provisionResult, 1),
 	}
 	h, herr := history.New(store.HistoryDir)
 	if herr != nil {
@@ -211,6 +225,66 @@ func (d *Daemon) signalWake() {
 	case d.wake <- struct{}{}:
 	default:
 	}
+}
+
+func (d *Daemon) pollProvisioning() {
+	select {
+	case res := <-d.provisionCh:
+		if res.err == nil && res.warp != nil {
+			d.opMu.Lock()
+			d.mu.Lock()
+			d.warp = res.warp
+			d.kernel.SetWarp(res.warp)
+			d.provisioning = false
+			d.provisionErr = ""
+			d.provisionNext = time.Time{}
+			d.ifaceUp = map[string]bool{}
+			d.ifaceEndpoint = map[string]string{}
+			d.health = "starting"
+			d.healthMsg = "Применение WARP-профилей"
+			d.checked = time.Now().UTC().Format(time.RFC3339)
+			d.publishLocked()
+			d.mu.Unlock()
+			d.opMu.Unlock()
+			return
+		}
+		d.mu.Lock()
+		d.provisioning = false
+		if res.err != nil {
+			d.provisionErr = res.err.Error()
+		} else {
+			d.provisionErr = "warp.json не содержит профили a, b, probe"
+		}
+		d.provisionNext = time.Now().Add(provisionRetryInterval(d.settings))
+		d.publishLocked()
+		d.mu.Unlock()
+	default:
+	}
+}
+
+func (d *Daemon) startProvisioningIfNeeded() {
+	d.mu.Lock()
+	if warpProfilesReady(d.warp) || d.provisioning {
+		d.mu.Unlock()
+		return
+	}
+	if !d.provisionNext.IsZero() && time.Now().Before(d.provisionNext) {
+		d.mu.Unlock()
+		return
+	}
+	d.provisioning = true
+	d.provisionErr = ""
+	d.publishLocked()
+	d.mu.Unlock()
+	go func() {
+		err := ensureWarpProfiles(d.settings)
+		var w *WarpFile
+		if err == nil {
+			w, err = LoadWarpFile()
+		}
+		d.provisionCh <- provisionResult{warp: w, err: err}
+		d.signalWake()
+	}()
 }
 
 func (d *Daemon) resetTelemetryLocked() {
@@ -288,6 +362,7 @@ func (d *Daemon) snapshotLocked() Snapshot {
 			State: d.health, Checked: d.checked, Message: d.healthMsg,
 			Enabled: d.enabled, Autostart: d.autostart,
 		},
+		Provisioning: d.provisioningInfoLocked(),
 		Warp: WarpInfo{
 			Primary: d.channelInfoLocked(d.state.Primary),
 			Reserve: d.channelInfoLocked(d.state.Reserve),
@@ -323,6 +398,19 @@ func (d *Daemon) snapshotLocked() Snapshot {
 		s.Vless = append(s.Vless, vi)
 	}
 	return s
+}
+
+func (d *Daemon) provisioningInfoLocked() ProvisionInfo {
+	if warpProfilesReady(d.warp) {
+		return ProvisionInfo{State: "ready"}
+	}
+	if d.provisioning {
+		return ProvisionInfo{State: "pending", Message: "Регистрация WARP-профилей"}
+	}
+	if d.provisionErr != "" {
+		return ProvisionInfo{State: "error", Message: d.provisionErr}
+	}
+	return ProvisionInfo{State: "pending", Message: "Ожидание регистрации WARP-профилей"}
 }
 
 func (d *Daemon) Snapshot() Snapshot {
@@ -428,6 +516,8 @@ func (d *Daemon) Run(ctx context.Context) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
+		d.pollProvisioning()
+		d.startProvisioningIfNeeded()
 		d.mu.Lock()
 		enabled := d.enabled
 		d.mu.Unlock()
@@ -584,7 +674,7 @@ func (d *Daemon) startSingBoxLocked(cfgPath, hash string) error {
 	if rot := logutil.Default(); rot != nil {
 		out = rot
 	}
-	cmd := exec.Command("/usr/bin/sing-box", "run", "-c", cfgPath)
+	cmd := exec.Command(d.settings.SingBoxBin, "run", "-c", cfgPath)
 	cmd.Stdout = out
 	cmd.Stderr = out
 	if err := cmd.Start(); err != nil {
@@ -644,7 +734,27 @@ func (d *Daemon) reconcile(ctx context.Context) {
 		"a": d.state.Slots["a"].Endpoint,
 		"b": d.state.Slots["b"].Endpoint,
 	}
+	warpReady := warpProfilesReady(d.warp)
+	provisioning := d.provisioning
+	provisionErr := d.provisionErr
 	d.mu.Unlock()
+
+	if !warpReady {
+		d.mu.Lock()
+		d.health = "degraded"
+		if provisioning {
+			d.healthMsg = "Регистрация WARP-профилей"
+		} else if provisionErr != "" {
+			d.healthMsg = "WARP-профили не зарегистрированы: " + provisionErr
+		} else {
+			d.healthMsg = "Ожидание регистрации WARP-профилей"
+		}
+		d.checked = time.Now().UTC().Format(time.RFC3339)
+		d.publishLocked()
+		d.mu.Unlock()
+		d.opMu.Unlock()
+		return
+	}
 
 	for _, slot := range []string{"a", "b"} {
 		ep := slots[slot]
@@ -777,7 +887,7 @@ func (d *Daemon) probeAll(ctx context.Context, ids []string) map[string]map[stri
 					return
 				}
 				tag := outboundTag(id, slot)
-				delay, ok := clashDelay(ctx, tag)
+				delay, ok := clashDelay(ctx, d.settings, tag)
 				ch <- result{slot: slot, id: id, probe: vlessProbe{OK: ok, DelayMS: delay}}
 			}(id, slot)
 		}
@@ -948,7 +1058,7 @@ func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[s
 	}
 	threshold := d.failThreshold()
 	if d.state.Primary == "" {
-		if err := selectorSet(ctx, "block"); err != nil {
+		if err := selectorSet(ctx, d.settings, "block"); err != nil {
 			d.health = "degraded"
 			d.healthMsg = "Нет основного WARP-канала; не удалось включить блокировку: " + err.Error()
 		} else {
@@ -972,7 +1082,7 @@ func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[s
 	}
 	activeID, tag, healthy := d.pickActiveLocked(primary, d.state.Vless, results)
 	if activeID != "" {
-		if err := selectorSet(ctx, tag); err != nil {
+		if err := selectorSet(ctx, d.settings, tag); err != nil {
 			d.health = "degraded"
 			d.healthMsg = "Не удалось переключить выход: " + err.Error()
 		} else {
@@ -1035,7 +1145,7 @@ func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[s
 			return
 		}
 	}
-	if err := selectorSet(ctx, "block"); err != nil {
+	if err := selectorSet(ctx, d.settings, "block"); err != nil {
 		d.health = "degraded"
 		d.healthMsg = "Нет доступных выходов через WARP; не удалось включить блокировку: " + err.Error()
 	} else {
@@ -1095,7 +1205,7 @@ func (d *Daemon) promoteReserveLocked(ctx context.Context, reason string) error 
 		return errors.New("через резервный канал нет доступных VLESS-выходов")
 	}
 	tag := outboundTag(id, newP)
-	if err := selectorSet(ctx, tag); err != nil {
+	if err := selectorSet(ctx, d.settings, tag); err != nil {
 		return fmt.Errorf("не удалось переключить трафик: %v", err)
 	}
 	st.Primary = newP
@@ -1325,7 +1435,7 @@ func (d *Daemon) runSearch(ctx context.Context, gen int, targetSlot, reason stri
 			return
 		}
 		d.updateSearchProgress(gen, i, len(endpoints), ep, "Проверяем кандидатов")
-		res := measureEndpoint(ctx, warp, ep, v)
+		res := measureEndpoint(ctx, warp, ep, v, d.settings)
 		if ctx.Err() != nil {
 			return
 		}
@@ -1503,7 +1613,7 @@ func (d *Daemon) runTelemetry(ctx context.Context, slot, endpoint, rawURL string
 	if ctx.Err() != nil {
 		return
 	}
-	res := measureLiveEndpoint(ctx, slot, endpoint, v)
+	res := measureLiveEndpoint(ctx, slot, endpoint, v, d.settings)
 	if !res.OK {
 		log.Printf("telemetry slot=%s %s: error=%s", slot, endpoint, res.Error)
 		return

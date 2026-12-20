@@ -32,7 +32,7 @@ func LoadWarpFile() (*WarpFile, error) {
 		return nil, err
 	}
 	if w.MTU <= 0 {
-		w.MTU = 1280
+		w.MTU = store.DefaultSettings().MTU
 	}
 	return &w, nil
 }

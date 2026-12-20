@@ -11,29 +11,21 @@ import (
 	"warp-transport/internal/store"
 )
 
-const (
-	kifA   = "warpk-a"
-	kifB   = "warpk-b"
-	tableA = "5181"
-	tableB = "5182"
-	markA  = "0x51a"
-	markB  = "0x51b"
-	prefA  = "120"
-	prefB  = "121"
-)
-
 type Kernel struct {
-	warp *WarpFile
+	warp     *WarpFile
+	settings store.Settings
 }
 
-func NewKernel(w *WarpFile) *Kernel { return &Kernel{warp: w} }
+func NewKernel(w *WarpFile, s store.Settings) *Kernel { return &Kernel{warp: w, settings: s} }
 
-func slotParams(slot string) (iface, table, mark, pref string, err error) {
+func (k *Kernel) SetWarp(w *WarpFile) { k.warp = w }
+
+func (k *Kernel) slotParams(slot string) (iface, table, mark, pref string, err error) {
 	switch slot {
 	case "a":
-		return kifA, tableA, markA, prefA, nil
+		return k.settings.IfaceA, k.settings.TableA, k.settings.MarkA, k.settings.PrefA, nil
 	case "b":
-		return kifB, tableB, markB, prefB, nil
+		return k.settings.IfaceB, k.settings.TableB, k.settings.MarkB, k.settings.PrefB, nil
 	default:
 		return "", "", "", "", fmt.Errorf("неизвестный слот %q", slot)
 	}
@@ -63,7 +55,7 @@ func (k *Kernel) awgBin() (string, error) {
 }
 
 func (k *Kernel) ensureRule(slot string) error {
-	_, table, mark, pref, err := slotParams(slot)
+	_, table, mark, pref, err := k.slotParams(slot)
 	if err != nil {
 		return err
 	}
@@ -81,7 +73,7 @@ func (k *Kernel) ensureRule(slot string) error {
 }
 
 func (k *Kernel) ensureGuard(slot string) error {
-	_, table, _, _, err := slotParams(slot)
+	_, table, _, _, err := k.slotParams(slot)
 	if err != nil {
 		return err
 	}
@@ -92,7 +84,7 @@ func (k *Kernel) ensureGuard(slot string) error {
 }
 
 func (k *Kernel) ArmSlot(slot string) {
-	if _, _, _, _, err := slotParams(slot); err != nil {
+	if _, _, _, _, err := k.slotParams(slot); err != nil {
 		return
 	}
 	if err := k.ensureRule(slot); err != nil {
@@ -118,7 +110,7 @@ func hasSlotRoute(out, iface string) bool {
 }
 
 func (k *Kernel) SlotReady(slot string) bool {
-	iface, table, mark, _, err := slotParams(slot)
+	iface, table, mark, _, err := k.slotParams(slot)
 	if err != nil {
 		return false
 	}
@@ -139,7 +131,7 @@ func (k *Kernel) SlotReady(slot string) bool {
 // TeardownSlot removes the tunnel but keeps the mark rule and an unreachable
 // route in place so marked traffic can never fall through to the main table.
 func (k *Kernel) TeardownSlot(slot string) {
-	iface, _, _, _, err := slotParams(slot)
+	iface, _, _, _, err := k.slotParams(slot)
 	if err != nil {
 		return
 	}
@@ -154,7 +146,7 @@ func (k *Kernel) TeardownSlot(slot string) {
 // TeardownAll removes rules, guarded tables and interfaces for a clean stop.
 func (k *Kernel) TeardownAll() {
 	for _, slot := range []string{"a", "b"} {
-		iface, table, _, pref, err := slotParams(slot)
+		iface, table, _, pref, err := k.slotParams(slot)
 		if err != nil {
 			continue
 		}
@@ -166,7 +158,7 @@ func (k *Kernel) TeardownAll() {
 }
 
 func (k *Kernel) SetupSlot(slot, endpoint string) error {
-	iface, table, mark, pref, err := slotParams(slot)
+	iface, table, mark, pref, err := k.slotParams(slot)
 	if err != nil {
 		return err
 	}

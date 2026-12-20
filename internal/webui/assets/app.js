@@ -949,8 +949,8 @@
 
     function connectCard() {
       const c = current && current.connection ? current.connection : {};
-      const proxy = c.proxy_url || c.proxy_address || 'socks5://127.0.0.1:10810';
-      const dns = c.dns_address || '127.0.0.53';
+      const proxy = c.proxy_url || c.proxy_address || '';
+      const dns = c.dns_address || '';
       const tile = (kind, labelKey, value, ariaKey) => `
         <div class="param-tile">
           <div class="param-head">

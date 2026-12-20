@@ -3,18 +3,158 @@
 # Usage: wget -qO- https://raw.githubusercontent.com/wolfram0108/WARP-transport/master/install.sh | sh
 # Remove: wget -qO- .../install.sh | sh -s -- remove
 set -u
+unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy
 
 REPO="${WARP_TRANSPORT_REPO:-https://github.com/wolfram0108/WARP-transport}"
-VERSION="1.1"
+VERSION="${WARP_TRANSPORT_VERSION:-1.1}"
 RELEASE_URL="${WARP_TRANSPORT_RELEASE_URL:-${REPO}/releases/download/v${VERSION}}"
-SB_VERSION="1.13.18-extended-2.6.5"
-SB_MIN_BASE="1.13.14"
-SB_MIN_EXT="2.5.2"
+SB_REPO="${WARP_TRANSPORT_SINGBOX_REPO:-shtorm-7/sing-box-extended}"
+AWG_REPO="${WARP_TRANSPORT_AWG_REPO:-Slava-Shchipunov/awg-openwrt}"
+SB_VERSION="${WARP_TRANSPORT_SINGBOX_VERSION:-1.13.18-extended-2.6.5}"
+SB_MIN_BASE="${WARP_TRANSPORT_SINGBOX_MIN_BASE:-1.13.14}"
+SB_MIN_EXT="${WARP_TRANSPORT_SINGBOX_MIN_EXT:-2.5.2}"
 SB_MIN="${SB_MIN_BASE}-extended-${SB_MIN_EXT}"
+PANEL_PORT="${WARP_TRANSPORT_PANEL_PORT:-8090}"
+NET_TIMEOUT="${WARP_TRANSPORT_NET_TIMEOUT:-60}"
 MODE="${1:-install}"
 
 say() { echo "warp-transport: $*"; }
 die() { echo "warp-transport: ОШИБКА: $*" >&2; exit 1; }
+
+preflight_dependencies() {
+  _manifest="$1"
+  while IFS='|' read -r dep_type dep_name dep_target dep_timeout dep_condition dep_attempts; do
+    case "$dep_type" in ''|'#'*) continue ;; esac
+    case "$dep_condition" in
+      always) ;;
+      profiles_missing) [ -s /etc/warp-transport/warp.json ] && continue ;;
+      profiles_present) [ -s /etc/warp-transport/warp.json ] || continue ;;
+      *) continue ;;
+    esac
+    case "$dep_type" in
+      https)
+        [ -n "$dep_attempts" ] || dep_attempts=1
+        _code=""
+        _attempt=1
+        while [ "$_attempt" -le "$dep_attempts" ]; do
+          _code="$(curl -sS --noproxy '*' --connect-timeout "$dep_timeout" --max-time "$dep_timeout" -o /dev/null -w '%{http_code}' "$dep_target" 2>/dev/null || true)"
+          [ -n "$_code" ] && [ "$_code" != 000 ] && break
+          _attempt=$((_attempt + 1))
+        done
+        if [ -z "$_code" ] || [ "$_code" = 000 ]; then
+          die "preflight $dep_name: $dep_target недоступен; установка остановлена"
+        fi
+        ;;
+    esac
+  done < "$_manifest"
+}
+
+install_packages() {
+  if [ "$PM" = opkg ]; then
+    for p in "$@"; do
+      opkg list-installed 2>/dev/null | grep -q "^$p " && continue
+      attempt=1
+      while [ "$attempt" -le 3 ]; do
+        if run_bounded "$NET_TIMEOUT" opkg install "$p" >>/tmp/wt-opkg-dep.log 2>&1; then break; fi
+        [ "$attempt" -eq 3 ] && die "не удалось установить $p: $(tail -3 /tmp/wt-opkg-dep.log | tr '\n' ' ')"
+        run_bounded "$NET_TIMEOUT" opkg update >/dev/null 2>&1 || true
+        attempt=$((attempt + 1))
+      done
+    done
+  else
+    attempt=1
+    while [ "$attempt" -le 3 ]; do
+      if run_bounded "$NET_TIMEOUT" apk add "$@" >>/tmp/wt-apk-dep.log 2>&1; then return 0; fi
+      [ "$attempt" -eq 3 ] && die "не удалось установить базовые зависимости: $(tail -3 /tmp/wt-apk-dep.log | tr '\n' ' ')"
+      run_bounded "$NET_TIMEOUT" apk update >>/tmp/wt-apk-update.log 2>&1 || true
+      attempt=$((attempt + 1))
+    done
+  fi
+}
+
+run_bounded() {
+  _limit="$1"; shift
+  if command -v setsid >/dev/null 2>&1; then
+    setsid "$@" &
+  else
+    "$@" &
+  fi
+  _pid=$!
+  (
+    sleep "$_limit"
+    kill -TERM -"$_pid" 2>/dev/null || kill -TERM "$_pid" 2>/dev/null || true
+    sleep 1
+    kill -KILL -"$_pid" 2>/dev/null || kill -KILL "$_pid" 2>/dev/null || true
+  ) >/dev/null 2>&1 &
+  _wd=$!
+  wait "$_pid"
+  _rc=$?
+  kill "$_wd" 2>/dev/null || true
+  wait "$_wd" 2>/dev/null || true
+  return $_rc
+}
+
+verify_github_asset() {
+  _repo="$1"; _tag="$2"; _asset="$3"; _file="$4"
+  _digest="$(curl -fsSL --connect-timeout 15 --max-time 30 \
+    "https://api.github.com/repos/${_repo}/releases/tags/${_tag}" 2>/dev/null | tr -d ' \n\r\t' | awk -v want="$_asset" '
+      {
+        key = "\"name\":\"" want "\""
+        i = index($0, key)
+        if (i == 0) next
+        rest = substr($0, i + length(key))
+        nextName = index(rest, "\"name\":")
+        if (nextName > 0) rest = substr(rest, 1, nextName - 1)
+        prefix = "\"digest\":\"sha256:"
+        d = index(rest, prefix)
+        if (d == 0) next
+        rest = substr(rest, d + length(prefix))
+        q = index(rest, "\"")
+        if (q > 0) print substr(rest, 1, q - 1)
+      }')"
+  [ -n "$_digest" ] || die "не получена контрольная сумма $_asset с GitHub"
+  _actual="$(sha256sum "$_file" | awk '{print $1}')"
+  [ "$_digest" = "$_actual" ] || die "контрольная сумма $_asset не совпадает"
+}
+
+ensure_panel_firewall() {
+  [ -f /etc/config/firewall ] || return 0
+  command -v uci >/dev/null 2>&1 || return 0
+  zones="$(uci -q show firewall | sed -n 's/^firewall\.\([A-Za-z0-9_]*\)=zone$/\1/p')"
+  changed=0
+  for z in $zones; do
+    name="$(uci -q get firewall.$z.name)"
+    [ -n "$name" ] || name="$z"
+    case "$(uci -q get firewall.$z.input)" in REJECT|DROP) ;; *) continue ;; esac
+    already=0
+    mirror=0
+    rules="$(uci -q show firewall | sed -n 's/^firewall\.\([A-Za-z0-9_]*\)=rule$/\1/p')"
+    for r in $rules; do
+      [ "$(uci -q get firewall.$r.enabled)" = "0" ] && continue
+      [ "$(uci -q get firewall.$r.target)" = "ACCEPT" ] || continue
+      [ "$(uci -q get firewall.$r.src)" = "$name" ] || continue
+      proto="$(uci -q get firewall.$r.proto)"
+      ports="$(uci -q get firewall.$r.dest_port)"
+      case " $proto " in *" tcp "*|*" all "*) ;; *) continue ;; esac
+      case " $ports " in *" $PANEL_PORT "*) already=1; break ;; esac
+      case " $ports " in *" 80 "*|*" 443 "*) mirror=1 ;; esac
+    done
+    [ "$already" = 1 ] && continue
+    [ "$mirror" = 1 ] || continue
+    sec="allow_${z}_warp"
+    uci set firewall.$sec=rule
+    uci set firewall.$sec.name="Allow-${name}-WARP"
+    uci set firewall.$sec.src="$name"
+    uci set firewall.$sec.proto=tcp
+    uci set firewall.$sec.dest_port="$PANEL_PORT"
+    uci set firewall.$sec.target=ACCEPT
+    changed=1
+  done
+  if [ "$changed" = 1 ]; then
+    uci commit firewall
+    /etc/init.d/firewall reload >/dev/null 2>&1 || return 0
+  fi
+}
 
 ver_ge() {
   awk -v a="$1" -v b="$2" 'BEGIN {
@@ -102,6 +242,7 @@ download_singbox() {
   fi
   fetch "$SB_URL" "$TMP/sing-box-extended.${EXT}" || die "не удалось скачать sing-box-extended ${SB_VERSION} для ${ARCH}"
   SB_EXT="$TMP/sing-box-extended.${EXT}"
+  verify_github_asset "$SB_REPO" "v${SB_VERSION}" "sing-box-extended_${SB_VERSION}_openwrt_${ARCH}.${EXT}" "$SB_EXT"
 }
 
 [ "$(id -u)" = "0" ] || die "запустите от root"
@@ -153,20 +294,14 @@ fi
 
 fetch() {
   url="$1"; out="$2"
-  attempt=1
-  while [ "$attempt" -le 3 ]; do
-    rm -f "$out"
-    if command -v curl >/dev/null 2>&1; then
-      curl -fsSL --connect-timeout 15 --max-time 180 -o "$out" "$url" && return 0
-    elif command -v wget >/dev/null 2>&1; then
-      wget -qO "$out" "$url" && return 0
-    else
-      return 1
-    fi
-    [ "$attempt" -lt 3 ] && sleep 2
-    attempt=$((attempt + 1))
-  done
-  return 1
+  rm -f "$out"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 180 -o "$out" "$url"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -t 3 -T 180 -O "$out" "$url"
+  else
+    return 1
+  fi
 }
 
 TMP="$(mktemp -d /tmp/wt-install.XXXXXX 2>/dev/null || echo /tmp/wt-install-$$)"
@@ -196,6 +331,17 @@ restore_singbox_files() {
   done
 }
 
+# Poll only this external procd service; bounded wait is failure detection.
+wait_singbox_running() {
+  _attempt=0
+  while [ "$_attempt" -lt 20 ]; do
+    singbox_process_running && return 0
+    sleep 1
+    _attempt=$((_attempt + 1))
+  done
+  singbox_process_running
+}
+
 restore_singbox_services() {
   [ "$SERVICES_PENDING" = 1 ] || return 0
   if [ "$PODKOP_WAS_RUNNING" = 1 ]; then
@@ -209,13 +355,7 @@ restore_singbox_services() {
     else
       /usr/bin/podkop restart >/tmp/wt-podkop-restart.log 2>&1 || true
     fi
-    i=0
-    while [ "$i" -lt 20 ]; do
-      singbox_process_running && break
-      sleep 1
-      i=$((i + 1))
-    done
-    if ! singbox_process_running; then
+    if ! wait_singbox_running; then
       say "ОШИБКА: podkop не поднял sing-box после обновления; смотрите /tmp/wt-podkop-restart.log"
       return 1
     fi
@@ -243,16 +383,18 @@ trap cleanup EXIT INT TERM
 say "OpenWrt $REL, $ARCH, $TGT — установка/обновление warp-transport $VERSION"
 
 if [ "$PM" = "opkg" ]; then
-  opkg update >/tmp/wt-opkg-update.log 2>&1 || true
-  for p in curl ip-full ca-bundle firewall4 kmod-inet-diag kmod-tun kmod-nft-queue; do
-    opkg list-installed 2>/dev/null | grep -q "^$p " || opkg install "$p" >/tmp/wt-opkg-dep.log 2>&1 || die "не удалось установить $p: $(tail -3 /tmp/wt-opkg-dep.log | tr '\n' ' ')"
-  done
+  run_bounded "$NET_TIMEOUT" opkg update >/tmp/wt-opkg-update.log 2>&1 || true
 else
-  apk update >/tmp/wt-apk-update.log 2>&1 || die "apk update: $(tail -3 /tmp/wt-apk-update.log | tr '\n' ' ')"
-  apk add curl ip-full ca-bundle firewall4 kmod-inet-diag kmod-tun kmod-nft-queue >/tmp/wt-apk-dep.log 2>&1 || die "не удалось установить базовые зависимости: $(tail -3 /tmp/wt-apk-dep.log | tr '\n' ' ')"
+  run_bounded "$NET_TIMEOUT" apk update >/tmp/wt-apk-update.log 2>&1 || die "apk update: $(tail -3 /tmp/wt-apk-update.log | tr '\n' ' ')"
 fi
 
-AWG_BASE="https://github.com/Slava-Shchipunov/awg-openwrt/releases/download/v$REL"
+install_packages curl ca-bundle
+PREFLIGHT_URL="${WARP_TRANSPORT_PREFLIGHT_URL:-${RELEASE_URL}/preflight.conf}"
+fetch "$PREFLIGHT_URL" "$TMP/preflight.conf" || die "не удалось получить preflight.conf"
+preflight_dependencies "$TMP/preflight.conf"
+install_packages ip-full firewall4 kmod-inet-diag kmod-tun kmod-nft-queue
+
+AWG_BASE="https://github.com/${AWG_REPO}/releases/download/v$REL"
 AWG_FILES=""
 for p in kmod-amneziawg amneziawg-tools; do
   installed=0
@@ -265,11 +407,13 @@ for p in kmod-amneziawg amneziawg-tools; do
     say "$p уже установлен — пропускаем"
     continue
   fi
-  fetch "$AWG_BASE/${p}_v${REL}_${ARCH}_${TGT}.${EXT}" "$TMP/${p}.${EXT}" || die "не удалось скачать $p для ${REL}/${ARCH}/${TGT}"
+  AWG_ASSET="${p}_v${REL}_${ARCH}_${TGT}.${EXT}"
+  fetch "$AWG_BASE/${AWG_ASSET}" "$TMP/${p}.${EXT}" || die "не удалось скачать $p для ${REL}/${ARCH}/${TGT}"
+  verify_github_asset "$AWG_REPO" "v${REL}" "$AWG_ASSET" "$TMP/${p}.${EXT}"
   AWG_FILES="$AWG_FILES $TMP/${p}.${EXT}"
 done
 
-SB_URL="https://github.com/shtorm-7/sing-box-extended/releases/download/v${SB_VERSION}/sing-box-extended_${SB_VERSION}_openwrt_${ARCH}.${EXT}"
+SB_URL="https://github.com/${SB_REPO}/releases/download/v${SB_VERSION}/sing-box-extended_${SB_VERSION}_openwrt_${ARCH}.${EXT}"
 SB_EXT=""
 UPGRADE_SINGBOX=0
 if [ -x /usr/bin/sing-box ]; then
@@ -312,14 +456,54 @@ ACTUAL="$(sha256sum "$TMP/warp-transport.${EXT}" | awk '{print $1}')"
 [ -n "$EXPECTED" ] || die "в SHA256SUMS нет пакета warp-transport_${VERSION}_${ARCH}.${EXT}"
 [ "$EXPECTED" = "$ACTUAL" ] || die "контрольная сумма warp-transport не совпадает"
 
-if [ "$PM" = "opkg" ]; then
-  if [ -n "$AWG_FILES" ]; then
-    opkg install $AWG_FILES >/tmp/wt-opkg-awg.log 2>&1 || die "не удалось установить AmneziaWG: $(tail -5 /tmp/wt-opkg-awg.log | tr '\n' ' ')"
+if [ -n "$AWG_FILES" ]; then
+  AWG_READY=0
+  attempt=1
+  while [ "$attempt" -le 3 ]; do
+    if [ "$PM" = opkg ]; then
+      if run_bounded "$NET_TIMEOUT" opkg install $AWG_FILES >>/tmp/wt-opkg-awg.log 2>&1; then
+        AWG_READY=1
+        break
+      fi
+      run_bounded "$NET_TIMEOUT" opkg update >/dev/null 2>&1 || true
+    else
+      if run_bounded "$NET_TIMEOUT" apk add --allow-untrusted $AWG_FILES >>/tmp/wt-apk-awg.log 2>&1; then
+        AWG_READY=1
+        break
+      fi
+      run_bounded "$NET_TIMEOUT" apk update >/dev/null 2>&1 || true
+    fi
+    attempt=$((attempt + 1))
+  done
+  if [ "$AWG_READY" != 1 ]; then
+    if [ "$PM" = opkg ]; then
+      die "не удалось установить AmneziaWG: $(tail -5 /tmp/wt-opkg-awg.log | tr '\n' ' ')"
+    else
+      die "не удалось установить AmneziaWG: $(tail -5 /tmp/wt-apk-awg.log | tr '\n' ' ')"
+    fi
   fi
+fi
+
+dep_attempt=1
+while [ "$dep_attempt" -le 3 ]; do
+  if [ "$PM" = opkg ]; then
+    opkg list-installed 2>/dev/null | grep -q '^kmod-crypto-lib-curve25519 ' && break
+    run_bounded "$NET_TIMEOUT" opkg install kmod-crypto-lib-curve25519 >>/tmp/wt-opkg-awg.log 2>&1 && break
+    run_bounded "$NET_TIMEOUT" opkg update >/dev/null 2>&1 || true
+  else
+    apk info -e kmod-crypto-lib-curve25519 >/dev/null 2>&1 && break
+    run_bounded "$NET_TIMEOUT" apk add kmod-crypto-lib-curve25519 >>/tmp/wt-apk-awg.log 2>&1 && break
+    run_bounded "$NET_TIMEOUT" apk update >/dev/null 2>&1 || true
+  fi
+  dep_attempt=$((dep_attempt + 1))
+done
+if [ "$PM" = opkg ]; then
+  opkg list-installed 2>/dev/null | grep -q '^kmod-crypto-lib-curve25519 ' || die "не удалось установить зависимость kmod-crypto-lib-curve25519"
 else
-  if [ -n "$AWG_FILES" ]; then
-    apk add --allow-untrusted $AWG_FILES >/tmp/wt-apk-awg.log 2>&1 || die "не удалось установить AmneziaWG: $(tail -5 /tmp/wt-apk-awg.log | tr '\n' ' ')"
-  fi
+  apk info -e kmod-crypto-lib-curve25519 >/dev/null 2>&1 || die "не удалось установить зависимость kmod-crypto-lib-curve25519"
+fi
+if command -v modprobe >/dev/null 2>&1; then
+  modprobe amneziawg >/dev/null 2>&1 || die "модуль ядра amneziawg не загрузился; проверьте kmod-amneziawg под текущее ядро"
 fi
 
 if [ -n "$SB_EXT" ]; then
@@ -337,23 +521,23 @@ if [ -n "$SB_EXT" ]; then
   fi
   if [ "$PM" = "opkg" ]; then
     if [ "$UPGRADE_SINGBOX" = 1 ] && ! singbox_package_owns_binary; then
-      if opkg install --force-overwrite "$SB_EXT" >"$SB_LOG" 2>&1; then
+      if run_bounded "$NET_TIMEOUT" opkg install --force-overwrite "$SB_EXT" >"$SB_LOG" 2>&1; then
         SB_INSTALLED=1
       fi
     else
-      if opkg install "$SB_EXT" >"$SB_LOG" 2>&1; then
+      if run_bounded "$NET_TIMEOUT" opkg install "$SB_EXT" >"$SB_LOG" 2>&1; then
         SB_INSTALLED=1
       fi
     fi
   else
-    if apk add --allow-untrusted "$SB_EXT" >"$SB_LOG" 2>&1; then
+    if run_bounded "$NET_TIMEOUT" apk add --allow-untrusted "$SB_EXT" >"$SB_LOG" 2>&1; then
       SB_INSTALLED=1
     fi
   fi
   if [ "$SB_INSTALLED" != 1 ] && [ "$PM" = "apk" ] && singbox_pkg_installed sing-box && grep -q 'world\[sing-box><' "$SB_LOG"; then
     say "apk: снимаю закрепление пакета sing-box и повторяю установку"
-    apk del sing-box >>"$SB_LOG" 2>&1 || true
-    if apk add --allow-untrusted "$SB_EXT" >>"$SB_LOG" 2>&1; then
+    run_bounded "$NET_TIMEOUT" apk del sing-box >>"$SB_LOG" 2>&1 || true
+    if run_bounded "$NET_TIMEOUT" apk add --allow-untrusted "$SB_EXT" >>"$SB_LOG" 2>&1; then
       SB_INSTALLED=1
     fi
   fi
@@ -382,18 +566,17 @@ if [ -n "$SB_EXT" ]; then
 fi
 
 if [ "$PM" = "opkg" ]; then
-  opkg install "$TMP/warp-transport.ipk" >/tmp/wt-opkg-install.log 2>&1 || die "установка: $(tail -5 /tmp/wt-opkg-install.log | tr '\n' ' ')"
+  run_bounded "$NET_TIMEOUT" opkg install "$TMP/warp-transport.ipk" >/tmp/wt-opkg-install.log 2>&1 || die "установка: $(tail -5 /tmp/wt-opkg-install.log | tr '\n' ' ')"
 else
-  apk add --allow-untrusted "$TMP/warp-transport.apk" >/tmp/wt-apk-install.log 2>&1 || die "установка: $(tail -5 /tmp/wt-apk-install.log | tr '\n' ' ')"
+  run_bounded "$NET_TIMEOUT" apk add --allow-untrusted "$TMP/warp-transport.apk" >/tmp/wt-apk-install.log 2>&1 || die "установка: $(tail -5 /tmp/wt-apk-install.log | tr '\n' ' ')"
 fi
 
-i=0
-while [ "$i" -lt 15 ]; do
-  /etc/init.d/warp-transport status >/dev/null 2>&1 && break
-  sleep 1
-  i=$((i + 1))
-done
+if ! curl -fsS --connect-timeout 2 --max-time 75 --retry 15 --retry-connrefused --retry-delay 1 \
+    "http://127.0.0.1:${PANEL_PORT}/api/v1/provisioning/wait" >/dev/null; then
+  die "WARP-профили не зарегистрированы; прямой официальный Cloudflare API недоступен с роутера, подробности в /var/log/warp-transport.log"
+fi
 /etc/init.d/warp-transport status >/dev/null 2>&1 || die "служба warp-transport не запустилась, смотрите /var/log/warp-transport.log"
+ensure_panel_firewall
 
 if [ "$SERVICES_PENDING" = 1 ] && [ "$SERVICES_DONE" != 1 ]; then
   if restore_singbox_services; then
@@ -404,4 +587,4 @@ if [ "$SERVICES_PENDING" = 1 ] && [ "$SERVICES_DONE" != 1 ]; then
   fi
 fi
 
-say "готово: служба работает; LuCI → Services → WARP-транспорт; порт 8090"
+say "готово: служба работает; LuCI → Services → WARP-транспорт; порт ${PANEL_PORT}"

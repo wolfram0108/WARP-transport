@@ -12,11 +12,6 @@ import (
 
 var errNoLinks = errors.New("нет добавленных VLESS-ссылок")
 
-const (
-	routeMarkA = 1306
-	routeMarkB = 1307
-)
-
 func vlessOutbound(tag string, v *VLESS, mark int) map[string]any {
 	return map[string]any{
 		"type": "vless", "tag": tag,
@@ -47,9 +42,9 @@ func renderConfig(st *model.State, s store.Settings) ([]byte, error) {
 		}
 		for _, slot := range []string{"a", "b"} {
 			tag := fmt.Sprintf("vless-%s-%s", entry.ID, slot)
-			mark := routeMarkA
+			mark := s.RouteMarkA
 			if slot == "b" {
-				mark = routeMarkB
+				mark = s.RouteMarkB
 			}
 			outbounds = append(outbounds, vlessOutbound(tag, v, mark))
 			tags = append(tags, tag)
@@ -75,22 +70,22 @@ func renderConfig(st *model.State, s store.Settings) ([]byte, error) {
 		"route": map[string]any{
 			"final": "auto",
 		},
-		"experimental": map[string]any{"clash_api": map[string]any{"external_controller": "127.0.0.1:19090"}},
+		"experimental": map[string]any{"clash_api": map[string]any{"external_controller": s.ClashAPIController}},
 	}
 	return json.MarshalIndent(cfg, "", "  ")
 }
 
-func renderLiveConfig(v *VLESS, slot string) ([]byte, error) {
-	mark := routeMarkA
+func renderLiveConfig(v *VLESS, slot string, s store.Settings) ([]byte, error) {
+	mark := s.RouteMarkA
 	if slot == "b" {
-		mark = routeMarkB
+		mark = s.RouteMarkB
 	} else if slot != "a" {
 		return nil, fmt.Errorf("неизвестный слот WARP: %s", slot)
 	}
 	cfg := map[string]any{
 		"log": map[string]any{"level": "error"},
 		"inbounds": []any{
-			map[string]any{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": measurePort},
+			map[string]any{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": s.MeasurePort},
 		},
 		"outbounds": []any{
 			map[string]any{"type": "direct", "tag": "direct"},
@@ -101,7 +96,7 @@ func renderLiveConfig(v *VLESS, slot string) ([]byte, error) {
 	return json.MarshalIndent(cfg, "", "  ")
 }
 
-func renderRankConfig(w *WarpFile, endpoint string, v *VLESS) ([]byte, error) {
+func renderRankConfig(w *WarpFile, endpoint string, v *VLESS, s store.Settings) ([]byte, error) {
 	host, portStr, ok := strings.Cut(endpoint, ":")
 	if !ok || host == "" || portStr == "" || strings.Contains(portStr, ":") {
 		return nil, fmt.Errorf("некорректный WARP-эндпоинт: %s", endpoint)
@@ -127,7 +122,7 @@ func renderRankConfig(w *WarpFile, endpoint string, v *VLESS) ([]byte, error) {
 				"amnezia": w.Amnezia,
 			},
 		},
-		"inbounds": []any{map[string]any{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": measurePort}},
+		"inbounds": []any{map[string]any{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": s.MeasurePort}},
 		"outbounds": []any{
 			map[string]any{"type": "direct", "tag": "direct"},
 			map[string]any{

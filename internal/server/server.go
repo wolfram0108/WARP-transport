@@ -29,6 +29,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/state", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.d.Snapshot())
 	})
+	s.mux.HandleFunc("GET /api/v1/provisioning/wait", s.provisioningWait)
 	s.mux.HandleFunc("GET /api/v1/events", s.events)
 	s.mux.HandleFunc("GET /api/v1/availability", s.availability)
 	s.mux.HandleFunc("POST /api/v1/transport/start", s.action(s.d.StartTransport))
@@ -55,6 +56,36 @@ func (s *Server) availability(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.d.Availability(endpoint, rangeKey, time.Now()))
+}
+
+func (s *Server) provisioningWait(w http.ResponseWriter, r *http.Request) {
+	ch, initial := s.d.Subscribe()
+	defer s.d.Unsubscribe(ch)
+	check := func(data []byte) bool {
+		var snap engine.Snapshot
+		if json.Unmarshal(data, &snap) != nil {
+			return false
+		}
+		switch snap.Provisioning.State {
+		case "ready":
+			writeJSON(w, http.StatusOK, snap.Provisioning)
+			return true
+		}
+		return false
+	}
+	if check(initial) {
+		return
+	}
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case data, ok := <-ch:
+			if !ok || check(data) {
+				return
+			}
+		}
+	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

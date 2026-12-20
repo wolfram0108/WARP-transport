@@ -58,7 +58,8 @@ func TestRenderConfigDefaultsToBlock(t *testing.T) {
 	if !foundBlock {
 		t.Fatalf("selector does not include block: %v", list)
 	}
-	if marks["vless-eu-a"] != routeMarkA || marks["vless-eu-b"] != routeMarkB {
+	settings := store.DefaultSettings()
+	if marks["vless-eu-a"] != float64(settings.RouteMarkA) || marks["vless-eu-b"] != float64(settings.RouteMarkB) {
 		t.Fatalf("unexpected routing marks: %v", marks)
 	}
 	var doc map[string]any
@@ -91,7 +92,8 @@ func TestRenderLiveConfigUsesKernelSlot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := renderLiveConfig(v, "b")
+	settings := store.DefaultSettings()
+	raw, err := renderLiveConfig(v, "b", settings)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +109,7 @@ func TestRenderLiveConfigUsesKernelSlot(t *testing.T) {
 	if len(cfg.Endpoints) != 0 {
 		t.Fatalf("live telemetry must not start a userspace WARP endpoint: %s", raw)
 	}
-	if len(cfg.Inbounds) != 1 || cfg.Inbounds[0]["listen_port"] != float64(measurePort) {
+	if len(cfg.Inbounds) != 1 || cfg.Inbounds[0]["listen_port"] != float64(settings.MeasurePort) {
 		t.Fatalf("unexpected live telemetry inbound: %v", cfg.Inbounds)
 	}
 	if cfg.Route["final"] != "vless-probe" {
@@ -119,10 +121,10 @@ func TestRenderLiveConfigUsesKernelSlot(t *testing.T) {
 			mark, _ = out["routing_mark"].(float64)
 		}
 	}
-	if mark != routeMarkB {
-		t.Fatalf("live telemetry routing mark = %v, want %v", mark, routeMarkB)
+	if mark != float64(settings.RouteMarkB) {
+		t.Fatalf("live telemetry routing mark = %v, want %v", mark, settings.RouteMarkB)
 	}
-	if _, err := renderLiveConfig(v, "c"); err == nil {
+	if _, err := renderLiveConfig(v, "c", settings); err == nil {
 		t.Fatal("expected error for unknown slot")
 	}
 }

@@ -150,6 +150,7 @@ def warp_data_files(binary_path):
     return [
         ("usr/bin/warp-transportd", binary, 0o755),
         ("etc/init.d/warp-transport", read(os.path.join(ROOT, "router", "warp-transport.init")), 0o755),
+        ("usr/share/warp-transport/endpoints", read(os.path.join(ROOT, "router", "endpoints")), 0o644),
         ("usr/share/luci/menu.d/luci-app-warp-transport.json", read(os.path.join(ROOT, "luci", "menu.json")), 0o644),
         ("usr/share/rpcd/acl.d/luci-app-warp-transport.json", read(os.path.join(ROOT, "luci", "acl.json")), 0o644),
         ("www/luci-static/resources/view/warp-transport/main.js", read(os.path.join(ROOT, "luci", "main.js")), 0o644),

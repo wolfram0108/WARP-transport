@@ -158,6 +158,8 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+
       - name: Download packages
         uses: actions/download-artifact@v8
         with:
@@ -168,9 +170,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          cp internal/store/preflight.conf release-assets/preflight.conf
           cd release-assets
           ls -lh
-          sha256sum *.ipk *.apk > SHA256SUMS
+          sha256sum *.ipk *.apk preflight.conf > SHA256SUMS
           cat SHA256SUMS
 
       - name: Publish release
