@@ -88,7 +88,8 @@ func registerWarpSessionWith(client *http.Client, endpoint string) (WarpSession,
 	}
 	pubB64 := base64.StdEncoding.EncodeToString(priv.PublicKey().Bytes())
 	privB64 := base64.StdEncoding.EncodeToString(priv.Bytes())
-	tos := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+	issuedAt := time.Now().UTC()
+	tos := issuedAt.Format("2006-01-02T15:04:05.000Z")
 	body, _ := json.Marshal(map[string]any{
 		"install_id": "", "fcm_token": "", "tos": tos, "key": pubB64,
 		"type": "Linux", "model": "PC", "locale": "en_US",
@@ -124,6 +125,7 @@ func registerWarpSessionWith(client *http.Client, endpoint string) (WarpSession,
 	return WarpSession{
 		PrivateKey: privB64, PeerPublicKey: out.Config.Peers[0].PublicKey,
 		Address:   []string{v4 + "/32", v6 + "/128"},
+		IssuedAt:  issuedAt.Format(time.RFC3339),
 		ExpiresAt: out.Account.TTL,
 	}, nil
 }

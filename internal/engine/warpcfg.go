@@ -14,6 +14,7 @@ type WarpSession struct {
 	PrivateKey    string   `json:"private_key"`
 	PeerPublicKey string   `json:"peer_public_key"`
 	Address       []string `json:"address"`
+	IssuedAt      string   `json:"issued_at,omitempty"`
 	ExpiresAt     string   `json:"expires_at,omitempty"`
 }
 

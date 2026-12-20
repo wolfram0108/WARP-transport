@@ -43,6 +43,11 @@ type ChannelInfo struct {
 	SpeedMbps     *float64 `json:"speed_mbps,omitempty"`
 	Checked       string   `json:"checked,omitempty"`
 	UptimeSeconds *int64   `json:"uptime_seconds,omitempty"`
+	IssuedAt      string   `json:"issued_at,omitempty"`
+	ExpiresAt     string   `json:"expires_at,omitempty"`
+	RefreshAt     string   `json:"refresh_at,omitempty"`
+	RefreshPath   string   `json:"refresh_path,omitempty"`
+	RefreshError  string   `json:"refresh_error,omitempty"`
 }
 
 type SearchProgress struct {
@@ -56,10 +61,11 @@ type SearchProgress struct {
 }
 
 type WarpInfo struct {
-	Primary   *ChannelInfo    `json:"primary"`
-	Reserve   *ChannelInfo    `json:"reserve"`
-	Searching bool            `json:"searching"`
-	Search    *SearchProgress `json:"search,omitempty"`
+	Primary    *ChannelInfo    `json:"primary"`
+	Reserve    *ChannelInfo    `json:"reserve"`
+	Searching  bool            `json:"searching"`
+	Search     *SearchProgress `json:"search,omitempty"`
+	CanRestore bool            `json:"can_restore"`
 }
 
 type VlessInfo struct {
@@ -177,6 +183,7 @@ type Daemon struct {
 	refreshNext        time.Time
 	refreshErr         string
 	refreshPath        string
+	refreshPrevPath    string
 	autoSearchNext     time.Time
 	warpPrev           *WarpFile
 	refreshVerifyUntil time.Time
@@ -356,6 +363,7 @@ func (d *Daemon) pollRefresh() {
 			log.Printf("WARP refresh failed (%s): %s", res.path, d.refreshErr)
 		} else {
 			d.warpPrev = d.warp
+			d.refreshPrevPath = d.refreshPath
 			d.warp = res.warp
 			d.kernel.SetWarp(res.warp)
 			d.ifaceUp = map[string]bool{}
@@ -387,6 +395,7 @@ func (d *Daemon) checkRefreshRollback() {
 	if d.health == "up" {
 		d.refreshVerifyUntil = time.Time{}
 		d.warpPrev = nil
+		d.refreshPrevPath = ""
 		d.mu.Unlock()
 		return
 	}
@@ -405,6 +414,10 @@ func (d *Daemon) checkRefreshRollback() {
 		return
 	}
 	d.warp = prev
+	if d.refreshPrevPath != "" {
+		d.refreshPath = d.refreshPrevPath
+	}
+	d.refreshPrevPath = ""
 	d.kernel.SetWarp(prev)
 	d.ifaceUp = map[string]bool{}
 	d.ifaceEndpoint = map[string]string{}
@@ -503,6 +516,22 @@ func (d *Daemon) RestoreWarpProfiles() error {
 	return nil
 }
 
+func warpPrevAvailable() bool {
+	return warpPrevAvailableAt(filepath.Join(store.Dir, "warp.json.prev"))
+}
+
+func warpPrevAvailableAt(path string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var prev WarpFile
+	if json.Unmarshal(b, &prev) != nil {
+		return false
+	}
+	return warpProfilesReady(&prev)
+}
+
 func (d *Daemon) ensureAutoSearchLocked() {
 	if !d.enabled || d.health != "down" || d.probeAt == "" || len(d.state.Vless) == 0 {
 		return
@@ -570,6 +599,21 @@ func (d *Daemon) channelInfoLocked(slot string) *ChannelInfo {
 		return nil
 	}
 	ci := &ChannelInfo{Slot: slot, Endpoint: ep, State: "starting"}
+	// Each channel carries the lifecycle of the profile in its own slot.
+	if d.warp != nil {
+		if sess, ok := d.warp.Sessions[slot]; ok {
+			ci.IssuedAt = sess.IssuedAt
+			if ci.IssuedAt == "" {
+				ci.IssuedAt = d.warp.IssuedAt
+			}
+			ci.ExpiresAt = sess.ExpiresAt
+		}
+	}
+	if !d.refreshNext.IsZero() {
+		ci.RefreshAt = d.refreshNext.UTC().Format(time.RFC3339)
+	}
+	ci.RefreshPath = d.refreshPath
+	ci.RefreshError = d.refreshErr
 	if !d.enabled {
 		ci.State = "stopped"
 		return ci
@@ -614,8 +658,9 @@ func (d *Daemon) snapshotLocked() Snapshot {
 		},
 		Provisioning: d.provisioningInfoLocked(),
 		Warp: WarpInfo{
-			Primary: d.channelInfoLocked(d.state.Primary),
-			Reserve: d.channelInfoLocked(d.state.Reserve),
+			Primary:    d.channelInfoLocked(d.state.Primary),
+			Reserve:    d.channelInfoLocked(d.state.Reserve),
+			CanRestore: warpPrevAvailable(),
 		},
 		Vless: []VlessInfo{}, Connection: d.connectionLocked(),
 	}

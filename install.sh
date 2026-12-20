@@ -6,7 +6,7 @@ set -u
 unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy
 
 REPO="${WARP_TRANSPORT_REPO:-https://github.com/wolfram0108/WARP-transport}"
-VERSION="1.1"
+VERSION="1.2"
 RELEASE_URL="${WARP_TRANSPORT_RELEASE_URL:-${REPO}/releases/download/v${VERSION}}"
 SB_REPO="${WARP_TRANSPORT_SINGBOX_REPO:-shtorm-7/sing-box-extended}"
 AWG_REPO="${WARP_TRANSPORT_AWG_REPO:-Slava-Shchipunov/awg-openwrt}"

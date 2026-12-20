@@ -15,6 +15,7 @@
     plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
     check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m20 6-11 11-5-5"/></svg>',
     refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.5-3.8L4 9"/><path d="M4 4v5h5"/><path d="M4 13a8 8 0 0 0 14.5 3.8L20 15"/><path d="M20 20v-5h-5"/></svg>',
+    undo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 7 4 12l5 5"/><path d="M4 12h10a6 6 0 0 1 6 6"/></svg>',
     server: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="6" rx="2"/><rect x="3.5" y="13.5" width="17" height="6" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>',
     route: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="18.5" r="2"/><circle cx="18" cy="5.5" r="2"/><path d="M8 18.5h5.5a3.5 3.5 0 0 0 0-7h-3a3.5 3.5 0 0 1 0-7H16"/></svg>',
     search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
@@ -33,6 +34,7 @@
       'nav.aria': 'Разделы панели',
       'nav.warp': 'WARP',
       'nav.vless': 'Тоннели',
+      'nav.settings': 'Настройки',
       'header.autostart': 'Автозапуск',
       'power.running': 'запущено',
       'power.stopped': 'остановлено',
@@ -179,7 +181,7 @@
       'tunnel.status.active': 'Активна',
       'tunnel.status.waiting': 'Ожидает',
       'tunnel.status.stopped': 'Остановлена',
-      'tunnel.status.unavailable': 'Недоступна',
+      'tunnel.status.unavailable': 'Не отвечает',
       'tunnel.meta': '{flow} · Reality',
       'tunnel.orderAria': 'Позиция {n}',
       'tunnel.moveUp': 'Переместить выше',
@@ -213,7 +215,130 @@
       'dialog.deleteTunnel.confirmPrimaryNext': 'Удалить и переключить',
       'dialog.deleteTunnel.confirmDelete': 'Удалить',
       'footer.version': 'Версия {version}',
-      'footer.panel': 'Панель управления WARP-транспортом'
+      'footer.panel': 'Панель управления WARP-транспортом',
+      'power.degraded': 'деградация',
+      'power.down': 'не работает',
+      'unit.mbps': 'Мбит/с',
+      'warp.subtitle.degraded': 'Транспорт работает с перебоями. Подробности ниже.',
+      'warp.subtitle.down': 'Транспорт не передаёт трафик. Проверьте состояние профилей WARP.',
+      'warp.subtitle.pending': 'Идёт регистрация профилей WARP.',
+      'transport.state.up': 'Запущен',
+      'transport.state.degraded': 'Работает с перебоями',
+      'transport.state.down': 'Не работает',
+      'transport.state.starting': 'Запускается',
+      'transport.state.stopped': 'Остановлен',
+      'transport.banner.degraded.title': 'Транспорт работает с перебоями',
+      'transport.banner.down.title': 'Транспорт не работает',
+      'stat.down': 'не отвечает',
+      'channel.speed': 'Скорость канала',
+      'channel.latency': 'Задержка сейчас',
+      'profiles.title': 'Профили WARP',
+      'profiles.state.ready': 'Готовы',
+      'profiles.state.pending': 'Регистрация',
+      'profiles.state.error': 'Ошибка',
+      'profiles.issued': 'Выпущены',
+      'profiles.expires': 'Действуют до',
+      'profiles.refreshAt': 'Следующее обновление',
+      'profiles.refreshPath': 'Последнее обновление',
+      'profiles.path.direct': 'Напрямую',
+      'profiles.path.tunnel': 'Через активный тоннель',
+      'profiles.action.refresh': 'Обновить профили',
+      'profiles.action.restore': 'Вернуть предыдущие',
+      'profiles.refreshError.title': 'Последнее обновление не удалось',
+      'profiles.error.title': 'Регистрация не завершена',
+      'profiles.error.fallback': 'Не удалось зарегистрировать профили WARP',
+      'profiles.action.refreshToast': 'Обновление профилей запущено',
+      'profiles.restoreUnavailable': 'Предыдущие профили ещё не сохранены',
+      'profile.label': 'Профиль {slot}',
+      'profile.pending.title': 'Профиль {slot} регистрируется',
+      'profile.error.title': 'Профиль {slot} не готов',
+      'graph.periodAriaFor': 'Период графика — {channel}',
+      'vless.stats.unhealthy': 'Не отвечают',
+      'dialog.restore.title': 'Вернуть предыдущие профили WARP?',
+      'dialog.restore.text': 'Текущие профили WARP будут заменены предыдущей копией. После возврата транспорт будет использовать восстановленные профили.',
+      'dialog.restore.confirm': 'Вернуть предыдущие',
+      'dialog.restore.toast': 'Предыдущие профили восстановлены',
+
+      'settings.eyebrow': 'Параметры работы',
+      'settings.title': 'Настройки',
+      'settings.subtitle': 'Подключение клиентов, работа WARP и хранение журналов.',
+      'settings.loading': 'Загружаем настройки…',
+      'settings.loadError': 'Не удалось загрузить настройки',
+      'settings.retry': 'Повторить',
+      'save.aria': 'Сохранение настроек',
+      'save.state.clean': 'Изменений нет',
+      'save.state.dirty': 'Есть несохранённые изменения',
+      'save.state.saved': 'Настройки сохранены',
+      'save.reset': 'Отменить изменения',
+      'save.submit': 'Сохранить настройки',
+      'toast.saved': 'Настройки сохранены',
+      'clients.title': 'Подключение клиентов',
+      'clients.subtitle': 'Локальные адреса для программ на роутере.',
+      'clients.notice': 'После смены порта или DNS-адреса перенастройте программы, подключающиеся к транспорту.',
+      'work.title': 'Работа и переключение WARP',
+      'work.subtitle': 'Проверка каналов, регистрация профилей и поиск эндпоинтов.',
+      'work.group.check': 'Проверка каналов',
+      'work.group.registration': 'Регистрация профилей',
+      'work.group.endpoints': 'Поиск WARP-эндпоинтов',
+      'cp.title': 'Адреса регистрации Cloudflare',
+      'cp.subtitle': 'Профили WARP запрашиваются по первому доступному адресу — сверху вниз.',
+      'cp.add': 'Добавить адрес',
+      'cp.removeAria': 'Удалить адрес {n}',
+      'cp.urlAria': 'Адрес регистрации {n}',
+      'awg.title': 'Маскировка WARP-рукопожатия',
+      'awg.subtitle': 'Параметры AmneziaWG. Обычно достаточно значений по умолчанию.',
+      'awg.note': 'Служебные пакеты перед соединением маскируют трафик WireGuard. Новые параметры вступают в силу при обновлении WARP-профилей.',
+      'awg.packets.title': 'Пакеты-приманки',
+      'awg.packets.subtitle': 'Количество и размеры пакетов перед подключением.',
+      'awg.headers.title': 'Типы служебных пакетов',
+      'awg.headers.subtitle': 'Заменяют стандартные заголовки WireGuard. Значения должны различаться.',
+      'awg.signature.title': 'Сигнатурный пакет',
+      'awg.signature.subtitle': 'Специальный пакет перед подключением. Не является секретным ключом.',
+      'probes.title': 'Проверки доступности и скорости',
+      'probes.subtitle': 'Адреса для проверки доступа в интернет и измерения скорости.',
+      'logs.title': 'Журналы',
+      'logs.subtitle': 'Максимальный размер файла и число хранимых архивов.',
+      'logs.main.title': 'Основной журнал',
+      'logs.avail.title': 'Журнал доступности',
+      'settings.proxyPort.label': 'Порт прокси SOCKS5/HTTP',
+      'settings.proxyPort.help': 'Принимает подключения от podkop и других программ.',
+      'settings.mtu.label': 'MTU WARP-интерфейсов',
+      'settings.mtu.help': 'Обычно менять не нужно.',
+      'settings.mtu.unit': 'байт',
+      'settings.dnsListen.label': 'Адрес локального DNS',
+      'settings.dnsListen.help': 'Принимает DNS-запросы на роутере.',
+      'settings.dnsPort.label': 'Порт локального DNS',
+      'settings.dnsPort.help': 'Запросы идут через активный VLESS-тоннель.',
+      'settings.checkInterval.label': 'Интервал проверки каналов',
+      'settings.checkInterval.unit': 'сек',
+      'settings.failThreshold.label': 'Провалов подряд до переключения',
+      'settings.failThreshold.help': 'После указанного числа неудачных проверок подряд канал считается отказавшим.',
+      'settings.retrySeconds.label': 'Пауза перед повтором регистрации',
+      'settings.retrySeconds.unit': 'сек',
+      'settings.provisionAttempts.label': 'Попыток регистрации профиля',
+      'settings.endpointHost.label': 'Домен для поиска WARP-эндпоинтов',
+      'settings.endpointHost.help': 'Используется при поиске WARP-эндпоинтов.',
+      'settings.endpointPorts.label': 'Порты кандидатов',
+      'settings.endpointPorts.help': 'Через пробел.',
+      'settings.jc.label': 'Количество пакетов',
+      'settings.jmin.label': 'Минимальный размер, байт',
+      'settings.jmax.label': 'Максимальный размер, байт',
+      'settings.h1.label': 'Тип 1',
+      'settings.h2.label': 'Тип 2',
+      'settings.h3.label': 'Тип 3',
+      'settings.h4.label': 'Тип 4',
+      'settings.i1.label': 'Сигнатурный пакет I1',
+      'settings.healthUrl.label': 'Адрес проверки доступности',
+      'settings.healthUrl.help': 'Должен отвечать кодом 204.',
+      'settings.speedUrl.label': 'Адрес замера скорости',
+      'settings.speedUrl.help': 'Вместо %d подставляется объём загрузки в байтах.',
+      'settings.logMaxBytes.label': 'Максимальный размер файла',
+      'settings.logKeep.label': 'Хранить архивов',
+      'settings.availLogMaxBytes.label': 'Максимальный размер файла',
+      'settings.availLogKeep.label': 'Хранить архивов',
+      'unit.kb': 'КБ',
+      'unit.mb': 'МБ',
+      'unit.b': 'Б'
     },
     en: {
       'app.title': 'WARP Transport',
@@ -222,6 +347,7 @@
       'nav.aria': 'Panel sections',
       'nav.warp': 'WARP',
       'nav.vless': 'Tunnels',
+      'nav.settings': 'Settings',
       'header.autostart': 'Autostart',
       'power.running': 'running',
       'power.stopped': 'stopped',
@@ -368,7 +494,7 @@
       'tunnel.status.active': 'Active',
       'tunnel.status.waiting': 'Waiting',
       'tunnel.status.stopped': 'Stopped',
-      'tunnel.status.unavailable': 'Unavailable',
+      'tunnel.status.unavailable': 'Not responding',
       'tunnel.meta': '{flow} · Reality',
       'tunnel.orderAria': 'Position {n}',
       'tunnel.moveUp': 'Move up',
@@ -402,7 +528,130 @@
       'dialog.deleteTunnel.confirmPrimaryNext': 'Delete and switch',
       'dialog.deleteTunnel.confirmDelete': 'Delete',
       'footer.version': 'Version {version}',
-      'footer.panel': 'WARP Transport control panel'
+      'footer.panel': 'WARP Transport control panel',
+      'power.degraded': 'degraded',
+      'power.down': 'down',
+      'unit.mbps': 'Mbps',
+      'warp.subtitle.degraded': 'The transport is degraded. Details are shown below.',
+      'warp.subtitle.down': 'The transport is not passing traffic. Check the WARP profiles.',
+      'warp.subtitle.pending': 'WARP profiles are being registered.',
+      'transport.state.up': 'Running',
+      'transport.state.degraded': 'Degraded',
+      'transport.state.down': 'Down',
+      'transport.state.starting': 'Starting',
+      'transport.state.stopped': 'Stopped',
+      'transport.banner.degraded.title': 'Transport is degraded',
+      'transport.banner.down.title': 'Transport is down',
+      'stat.down': 'not responding',
+      'channel.speed': 'Channel speed',
+      'channel.latency': 'Current latency',
+      'profiles.title': 'WARP profiles',
+      'profiles.state.ready': 'Ready',
+      'profiles.state.pending': 'Registering',
+      'profiles.state.error': 'Error',
+      'profiles.issued': 'Issued',
+      'profiles.expires': 'Valid until',
+      'profiles.refreshAt': 'Next refresh',
+      'profiles.refreshPath': 'Last refresh',
+      'profiles.path.direct': 'Direct',
+      'profiles.path.tunnel': 'Through active tunnel',
+      'profiles.action.refresh': 'Refresh profiles',
+      'profiles.action.restore': 'Restore previous',
+      'profiles.refreshError.title': 'Last refresh failed',
+      'profiles.error.title': 'Registration not completed',
+      'profiles.error.fallback': 'Could not register WARP profiles',
+      'profiles.action.refreshToast': 'Profile refresh started',
+      'profiles.restoreUnavailable': 'No previous profiles saved yet',
+      'profile.label': 'Profile {slot}',
+      'profile.pending.title': 'Profile {slot} is registering',
+      'profile.error.title': 'Profile {slot} is not ready',
+      'graph.periodAriaFor': 'Chart period — {channel}',
+      'vless.stats.unhealthy': 'Unavailable',
+      'dialog.restore.title': 'Restore previous WARP profiles?',
+      'dialog.restore.text': 'The current WARP profiles will be replaced with the previous copy. The transport will use the restored profiles after rollback.',
+      'dialog.restore.confirm': 'Restore previous',
+      'dialog.restore.toast': 'Previous profiles restored',
+
+      'settings.eyebrow': 'Operating parameters',
+      'settings.title': 'Settings',
+      'settings.subtitle': 'Client connections, WARP operation, and log storage.',
+      'settings.loading': 'Loading settings…',
+      'settings.loadError': 'Could not load settings',
+      'settings.retry': 'Retry',
+      'save.aria': 'Saving settings',
+      'save.state.clean': 'No changes',
+      'save.state.dirty': 'Unsaved changes',
+      'save.state.saved': 'Settings saved',
+      'save.reset': 'Discard changes',
+      'save.submit': 'Save settings',
+      'toast.saved': 'Settings saved',
+      'clients.title': 'Client connections',
+      'clients.subtitle': 'Local addresses for apps on the router.',
+      'clients.notice': 'After changing the port or DNS address, update apps connected to the transport.',
+      'work.title': 'WARP operation and switching',
+      'work.subtitle': 'Channel checks, profile registration, and endpoint discovery.',
+      'work.group.check': 'Channel checks',
+      'work.group.registration': 'Profile registration',
+      'work.group.endpoints': 'WARP endpoint discovery',
+      'cp.title': 'Cloudflare registration addresses',
+      'cp.subtitle': 'WARP profiles are requested from the first reachable address — top to bottom.',
+      'cp.add': 'Add address',
+      'cp.removeAria': 'Remove address {n}',
+      'cp.urlAria': 'Registration address {n}',
+      'awg.title': 'WARP handshake obfuscation',
+      'awg.subtitle': 'AmneziaWG parameters. The defaults are usually sufficient.',
+      'awg.note': 'Service packets before a connection mask WireGuard traffic. New parameters take effect when WARP profiles are refreshed.',
+      'awg.packets.title': 'Decoy packets',
+      'awg.packets.subtitle': 'Number and sizes of packets before connecting.',
+      'awg.headers.title': 'Service packet types',
+      'awg.headers.subtitle': 'Replace standard WireGuard headers. Values must be distinct.',
+      'awg.signature.title': 'Signature packet',
+      'awg.signature.subtitle': 'A special packet before connecting. It is not a secret key.',
+      'probes.title': 'Availability and speed checks',
+      'probes.subtitle': 'Endpoints for internet availability checks and speed measurements.',
+      'logs.title': 'Logs',
+      'logs.subtitle': 'Maximum file size and number of retained archives.',
+      'logs.main.title': 'Main log',
+      'logs.avail.title': 'Availability log',
+      'settings.proxyPort.label': 'SOCKS5/HTTP proxy port',
+      'settings.proxyPort.help': 'Accepts connections from podkop and other apps.',
+      'settings.mtu.label': 'WARP interface MTU',
+      'settings.mtu.help': 'Usually no need to change.',
+      'settings.mtu.unit': 'bytes',
+      'settings.dnsListen.label': 'Local DNS address',
+      'settings.dnsListen.help': 'Receives DNS queries on the router.',
+      'settings.dnsPort.label': 'Local DNS port',
+      'settings.dnsPort.help': 'Queries go through the active VLESS tunnel.',
+      'settings.checkInterval.label': 'Channel check interval',
+      'settings.checkInterval.unit': 'sec',
+      'settings.failThreshold.label': 'Failures before switching',
+      'settings.failThreshold.help': 'Number of consecutive failed checks that marks the channel as down.',
+      'settings.retrySeconds.label': 'Retry delay',
+      'settings.retrySeconds.unit': 'sec',
+      'settings.provisionAttempts.label': 'Registration attempts per profile',
+      'settings.endpointHost.label': 'WARP endpoint discovery domain',
+      'settings.endpointHost.help': 'Used to discover WARP endpoints.',
+      'settings.endpointPorts.label': 'Candidate ports',
+      'settings.endpointPorts.help': 'Separated by spaces.',
+      'settings.jc.label': 'Packet count',
+      'settings.jmin.label': 'Minimum size, bytes',
+      'settings.jmax.label': 'Maximum size, bytes',
+      'settings.h1.label': 'Type 1',
+      'settings.h2.label': 'Type 2',
+      'settings.h3.label': 'Type 3',
+      'settings.h4.label': 'Type 4',
+      'settings.i1.label': 'Signature packet I1',
+      'settings.healthUrl.label': 'Availability check URL',
+      'settings.healthUrl.help': 'Must respond with status 204.',
+      'settings.speedUrl.label': 'Speed test URL',
+      'settings.speedUrl.help': '%d is replaced with the download size in bytes.',
+      'settings.logMaxBytes.label': 'Maximum file size',
+      'settings.logKeep.label': 'Archives to keep',
+      'settings.availLogMaxBytes.label': 'Maximum file size',
+      'settings.availLogKeep.label': 'Archives to keep',
+      'unit.kb': 'KB',
+      'unit.mb': 'MB',
+      'unit.b': 'B'
     }
   };
 
@@ -440,8 +689,9 @@
     }
     let activeTab = 'warp';
     try {
-      const saved = location.hash === '#vless' ? 'vless' : (location.hash === '#warp' ? 'warp' : localStorage.getItem('warp-transport.tab'));
-      if (saved === 'vless' || saved === 'warp') activeTab = saved;
+      const hashes = { '#warp': 'warp', '#vless': 'vless', '#settings': 'settings' };
+      const saved = hashes[location.hash] || localStorage.getItem('warp-transport.tab');
+      if (saved === 'vless' || saved === 'warp' || saved === 'settings') activeTab = saved;
     } catch (e) {}
 
     let current = null;
@@ -452,20 +702,28 @@
     let eventSource = null;
     let pendingConfirm = null;
     let toastTimer = null;
-    let graphRange = '24h';
-    let graphChannel = 'primary';
-    let historyData = null;
-    let historyLoading = false;
-    let historyError = '';
-    let historyReqSeq = 0;
-    let historySig = '';
+    const RANGE_KEYS = ['5m', '1h', '24h', '7d', '30d', 'all'];
     const historyCache = new Map();
+    const cardHistory = {
+      primary: { range: '24h', data: null, loading: false, error: '', sig: '', seq: 0 },
+      reserve: { range: '24h', data: null, loading: false, error: '', sig: '', seq: 0 }
+    };
+    let settingsSaved = null;
+    let settingsDraft = null;
+    let settingsLoading = false;
+    let settingsLoaded = false;
+    let settingsError = '';
+    let settingsDirty = false;
+    let settingsSaving = false;
+    let settingsState = 'clean';
+    let cpDraft = [];
     let linkDraft = '';
     let formErrorKey = '';
     let formErrorText = '';
-    let lastStatsHtml = '';
-    let lastGridHtml = '';
-    let lastGraphHtml = '';
+    let lastBannerHtml = '';
+    let lastChannelsHtml = '';
+    let lastBottomHtml = '';
+    let lastSettingsHtml = '';
     let lastVlessStatsHtml = '';
     let lastVlessListHtml = '';
     let lastVlessCount = '';
@@ -487,6 +745,10 @@
     function running() {
       const tr = current && current.transport ? current.transport : {};
       return tr.enabled !== false && tr.state !== 'stopped';
+    }
+    function isOperational() {
+      const tr = current && current.transport ? current.transport : {};
+      return tr.enabled !== false && (tr.state === 'up' || tr.state === 'degraded');
     }
     function fmtInt(value) {
       if (value == null || !isFinite(Number(value))) return t('common.dash');
@@ -514,6 +776,36 @@
       const d = new Date(value);
       if (isNaN(d.getTime())) return t('common.dash');
       return new Intl.DateTimeFormat(locale(), { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(d);
+    }
+    function fmtDateTime(value) {
+      if (!value) return t('common.dash');
+      const d = new Date(value);
+      if (isNaN(d.getTime())) return t('common.dash');
+      return new Intl.DateTimeFormat(locale(), { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(d);
+    }
+    function formatHostPort(host, port) {
+      const h = String(host || '');
+      const p = Number(port || 0);
+      if (!h) return '';
+      if (!p) return h;
+      return (h.includes(':') && !h.startsWith('[') ? '[' + h + ']' : h) + ':' + p;
+    }
+    function fmtSpeed(value) {
+      if (value == null || !isFinite(Number(value))) return '<span class="speed-value is-missing">' + esc(t('common.dash')) + '</span>';
+      const text = new Intl.NumberFormat(locale(), { maximumFractionDigits: 1 }).format(Number(value));
+      return '<span class="speed-value">' + esc(text) + '<span class="unit">' + esc(t('unit.mbps')) + '</span></span>';
+    }
+    function fmtLatency(value) {
+      if (value == null || !isFinite(Number(value))) return '<span class="speed-value is-missing">' + esc(t('common.dash')) + '</span>';
+      const text = new Intl.NumberFormat(locale(), { maximumFractionDigits: 0 }).format(Math.round(Number(value)));
+      return '<span class="speed-value">' + esc(text) + '<span class="unit">' + esc(t('unit.ms')) + '</span></span>';
+    }
+    function humanBytes(value) {
+      const n = Number(value) || 0;
+      const trim = text => text.replace(/\.0$/, '');
+      if (n >= 1048576) return trim((n / 1048576).toFixed(n % 1048576 ? 1 : 0)) + ' ' + t('unit.mb');
+      if (n >= 1024) return trim((n / 1024).toFixed(n % 1024 ? 1 : 0)) + ' ' + t('unit.kb');
+      return n + ' ' + t('unit.b');
     }
     function checkedLabel(value) {
       if (!value) return t('checked.unknown');
@@ -611,21 +903,56 @@
       showToast(ok ? t(kind === 'dns' ? 'connect.copiedDns' : 'connect.copiedProxy') : t('connect.copyFailed'));
     }
 
-    function ensureGraphChannel() {
-      const w = current && current.warp ? current.warp : {};
-      if (graphChannel === 'reserve' && !w.reserve) graphChannel = 'primary';
+    function syncHistories() {
+      if (!current) return;
+      const w = current.warp || {};
+      const tr = current.transport || {};
+      for (const kind of ['primary', 'reserve']) {
+        const h = cardHistory[kind];
+        const ch = w[kind];
+        const ep = ch && ch.endpoint ? ch.endpoint : '';
+        if (!ep) {
+          h.data = null;
+          h.error = '';
+          h.loading = false;
+          h.sig = '';
+          continue;
+        }
+        const sig = [ep, h.range, ch.state || '', tr.enabled ? '1' : '0', tr.state || ''].join('|');
+        if (sig === h.sig) continue;
+        h.sig = sig;
+        const key = ep + '|' + h.range;
+        if (historyCache.has(key)) {
+          h.data = historyCache.get(key);
+          h.error = '';
+          h.loading = false;
+          continue;
+        }
+        loadCardHistory(kind, ep, h.range, key);
+      }
     }
-    function graphEndpoint() {
-      if (!current || !current.warp) return '';
-      const ch = graphChannel === 'reserve' ? current.warp.reserve : current.warp.primary;
-      return ch && ch.endpoint ? ch.endpoint : '';
-    }
-    function historySignature(state) {
-      const w = state && state.warp ? state.warp : {};
-      const tr = state && state.transport ? state.transport : {};
-      const p = w.primary || {};
-      const r = w.reserve || {};
-      return [p.endpoint || '', p.state || '', r.endpoint || '', r.state || '', tr.enabled ? '1' : '0', tr.state || ''].join('|');
+    async function loadCardHistory(kind, ep, range, key) {
+      const h = cardHistory[kind];
+      const seq = ++h.seq;
+      h.loading = true;
+      h.error = '';
+      renderChannelCards();
+      try {
+        const data = await request('/availability?endpoint=' + encodeURIComponent(ep) + '&range=' + encodeURIComponent(range));
+        if (seq !== h.seq) return;
+        historyCache.set(key, data);
+        h.data = data;
+        h.error = '';
+      } catch (e) {
+        if (seq !== h.seq) return;
+        h.data = null;
+        h.error = e.message || String(e);
+      } finally {
+        if (seq === h.seq) {
+          h.loading = false;
+          renderChannelCards();
+        }
+      }
     }
 
     function shellHtml() {
@@ -639,6 +966,7 @@
           <nav class="nav" role="tablist" aria-label="${esc(t('nav.aria'))}">
             <button type="button" role="tab" id="tab-warp" data-tab="warp" aria-controls="view-warp" aria-selected="${activeTab === 'warp' ? 'true' : 'false'}">${esc(t('nav.warp'))}</button>
             <button type="button" role="tab" id="tab-vless" data-tab="vless" aria-controls="view-vless" aria-selected="${activeTab === 'vless' ? 'true' : 'false'}">${esc(t('nav.vless'))}</button>
+            <button type="button" role="tab" id="tab-settings" data-tab="settings" aria-controls="view-settings" aria-selected="${activeTab === 'settings' ? 'true' : 'false'}">${esc(t('nav.settings'))}</button>
           </nav>
           <div class="top-actions">
             <label class="pill-control autostart" for="autostartToggle" title="${esc(t('header.autostart'))}">
@@ -662,11 +990,13 @@
                 <div class="eyebrow">${esc(t('warp.eyebrow'))}</div>
                 <h1>${esc(t('warp.title'))}</h1>
                 <p id="warpSubtitle"></p>
+                <div class="hero-status-line" id="warpChecked"></div>
               </div>
+              <div class="hero-actions" id="warpHeroActions"></div>
             </div>
-            <div id="warpStats"></div>
-            <div id="warpGraph"></div>
-            <div class="bento" id="warpGrid"></div>
+            <div id="warpBanner"></div>
+            <div class="channels-equal" id="warpChannels"></div>
+            <div class="bento" id="warpBottom"></div>
           </section>
           <section class="view" id="view-vless" role="tabpanel" aria-labelledby="tab-vless"${activeTab === 'vless' ? '' : ' hidden'}>
             <div class="hero">
@@ -706,6 +1036,9 @@
               </section>
             </div>
           </section>
+          <section class="view" id="view-settings" role="tabpanel" aria-labelledby="tab-settings"${activeTab === 'settings' ? '' : ' hidden'}>
+            <div id="settingsRoot"></div>
+          </section>
         </main>
         <footer class="footer">
           <span id="footerVersion">${esc(t('footer.version', { version: (current && current.version) || t('common.dash') }))}</span>
@@ -714,9 +1047,10 @@
     }
 
     function renderShell() {
-      lastStatsHtml = '';
-      lastGridHtml = '';
-      lastGraphHtml = '';
+      lastBannerHtml = '';
+      lastChannelsHtml = '';
+      lastBottomHtml = '';
+      lastSettingsHtml = '';
       lastVlessStatsHtml = '';
       lastVlessListHtml = '';
       lastVlessCount = '';
@@ -727,8 +1061,10 @@
     function applyTab() {
       const warpView = $('#view-warp');
       const vlessView = $('#view-vless');
+      const settingsView = $('#view-settings');
       if (warpView) warpView.hidden = activeTab !== 'warp';
       if (vlessView) vlessView.hidden = activeTab !== 'vless';
+      if (settingsView) settingsView.hidden = activeTab !== 'settings';
       root.querySelectorAll('[data-tab]').forEach(tab => {
         tab.setAttribute('aria-selected', tab.dataset.tab === activeTab ? 'true' : 'false');
       });
@@ -767,6 +1103,16 @@
         labelKey = 'power.starting';
         hoverKey = '';
         hintKey = '';
+      } else if (tr.state === 'degraded') {
+        mode = 'degraded';
+        labelKey = 'power.degraded';
+        hoverKey = '';
+        hintKey = '';
+      } else if (tr.state === 'down') {
+        mode = 'down';
+        labelKey = 'power.down';
+        hoverKey = '';
+        hintKey = '';
       }
       powerButton.className = 'power ' + mode;
       powerButton.disabled = mode === 'offline' || mode === 'starting' || mode === 'stopping';
@@ -793,7 +1139,11 @@
     }
 
     function warpSubtitle() {
-      if (!running()) return t('warp.subtitle.stopped');
+      const tr = current && current.transport ? current.transport : {};
+      if (tr.enabled === false || tr.state === 'stopped') return t('warp.subtitle.stopped');
+      if (tr.state === 'starting') return t('warp.subtitle.pending');
+      if (tr.state === 'down') return t('warp.subtitle.down');
+      if (tr.state === 'degraded') return t('warp.subtitle.degraded');
       const w = current && current.warp ? current.warp : {};
       if (w.searching) return t('warp.subtitle.runningSearching');
       if (w.reserve) return t('warp.subtitle.runningReady');
@@ -844,21 +1194,107 @@
         </div>`;
     }
 
-    function statusBadge(kind, ch) {
-      const isPrimary = kind === 'primary';
-      let labelKey = 'channel.status.checking';
-      let cls = 'badge-soft';
-      if (ch.state === 'working' || ch.state === 'ready') {
-        labelKey = isPrimary ? 'channel.status.working' : 'channel.status.ready';
-        cls = isPrimary ? 'badge-mint' : 'badge-ready';
-      } else if (ch.state === 'stopped') {
-        labelKey = 'channel.status.stopped';
-        cls = 'badge-soft';
-      } else if (ch.state === 'down') {
-        labelKey = 'channel.status.down';
-        cls = 'badge-danger';
+    function channelStatusKey(state) {
+      switch (state) {
+        case 'working': return 'channel.status.working';
+        case 'ready': return 'channel.status.ready';
+        case 'stopped': return 'channel.status.stopped';
+        case 'down': return 'channel.status.down';
+        default: return 'channel.status.checking';
       }
-      return '<span class="badge ' + cls + '"><span class="dot"></span>' + esc(t(labelKey)) + '</span>';
+    }
+    function statusBadge(kind, ch) {
+      const state = ch.state || '';
+      let cls = 'badge-soft';
+      if (state === 'down') cls = 'badge-danger';
+      else if (state === 'working') cls = 'badge-mint';
+      else if (state === 'ready') cls = 'badge-ready';
+      return '<span class="badge ' + cls + '"><span class="dot"></span>' + esc(t(channelStatusKey(state))) + '</span>';
+    }
+
+    function channelProfileHtml(ch) {
+      const pathKey = ch.refresh_path === 'tunnel' ? 'profiles.path.tunnel' : (ch.refresh_path === 'direct' ? 'profiles.path.direct' : null);
+      const facts = [
+        ['profiles.issued', fmtDateTime(ch.issued_at)],
+        ['profiles.expires', fmtDateTime(ch.expires_at)],
+        ['profiles.refreshAt', fmtDateTime(ch.refresh_at)],
+        ['profiles.refreshPath', pathKey ? t(pathKey) : t('common.dash')]
+      ];
+      return `
+        <div class="profile-panel">
+          <h3 class="profile-panel-title">${esc(t('profile.label', { slot: ch.slot || '' }))}</h3>
+          <div class="profile-facts">
+            ${facts.map(item => `<div class="profile-fact"><div class="profile-fact-label">${esc(t(item[0]))}</div><div class="profile-fact-value">${esc(item[1])}</div></div>`).join('')}
+          </div>
+          ${ch.refresh_error ? `
+            <div class="profile-warning">
+              ${ICON.alert}
+              <div><strong>${esc(t('profiles.refreshError.title'))}</strong><span>${esc(ch.refresh_error)}</span></div>
+            </div>` : ''}
+        </div>`;
+    }
+
+    function channelGraphHtml(kind, ch) {
+      const h = cardHistory[kind];
+      const roleLabel = t(kind === 'primary' ? 'channel.primary' : 'channel.reserve');
+      const rangeButtons = RANGE_KEYS.map(k => `<button type="button" data-channel-range="${kind}" data-range="${k}" class="${k === h.range ? 'active' : ''}" aria-pressed="${k === h.range ? 'true' : 'false'}">${esc(t('range.' + k))}</button>`).join('');
+      const head = `
+        <div class="channel-graph-head">
+          <h3 class="channel-graph-title">${esc(t('graph.title'))}</h3>
+          <div class="range-tabs" role="group" aria-label="${esc(t('graph.periodAriaFor', { channel: roleLabel }))}">${rangeButtons}</div>
+        </div>`;
+      const wrap = body => `<div class="channel-graph">${head}${body}</div>`;
+      if (h.error) {
+        return wrap(`<div class="chart-empty"><span>${esc(t('graph.loadError'))}</span><button class="btn btn-soft btn-small" type="button" data-retry-history="${esc(kind)}">${ICON.refresh}<span>${esc(t('graph.retry'))}</span></button></div>`);
+      }
+      if (h.loading && !h.data) return wrap(`<div class="chart-empty">${esc(t('graph.loading'))}</div>`);
+      const data = h.data;
+      if (!ch.endpoint) return wrap(`<div class="chart-empty">${esc(t('graph.noChannel'))}</div>`);
+      if (!data || data.endpoint !== ch.endpoint || data.range !== h.range) return wrap(`<div class="chart-empty">${esc(t('graph.loading'))}</div>`);
+      const blocks = Array.isArray(data.blocks) ? data.blocks : [];
+      if (!blocks.length) return wrap(`<div class="chart-empty">${esc(t('graph.noData'))}</div>`);
+      const summary = data.summary || {};
+      const avail = summary.availability != null ? fmtPercent(summary.availability) : t('common.dash');
+      const avgLat = summary.latency_ms != null ? fmtInt(summary.latency_ms) : null;
+      const maxLat = summary.latency_max_ms != null ? fmtInt(summary.latency_max_ms) : null;
+      const maxAvg = blocks.reduce((m, b) => Math.max(m, b.latency_ms || 0), 0);
+      const scale = niceScale(maxAvg);
+      const bars = blocks.map((b, i) => {
+        let height = 8;
+        if (b.latency_ms != null && b.status !== 'nodata') height = Math.max(8, Math.min(56, Math.round((b.latency_ms / scale) * 56)));
+        return `<span class="bar ${esc(b.status)}" data-block data-idx="${i}" style="height:${height}px"></span>`;
+      }).join('');
+      const stepText = fmtDuration((data.step_seconds || 0) * 1000);
+      const blockText = fmtDuration((data.block_seconds || 0) * 1000);
+      return wrap(`
+        <div class="cg-summary">
+          <div class="cg-metric">
+            <div class="cg-label">${esc(t('range.avail.' + h.range))}</div>
+            <div class="cg-value"><span>${esc(avail)}</span>${summary.availability != null ? '<span class="unit">%</span>' : ''}</div>
+          </div>
+          <div class="cg-metric">
+            <div class="cg-label">${esc(t('graph.avgLatency'))}</div>
+            <div class="cg-value">${avgLat != null ? esc(avgLat) + '<span class="unit">' + esc(t('unit.ms')) + '</span>' : esc(t('common.dash'))}</div>
+          </div>
+          <div class="cg-metric">
+            <div class="cg-label">${esc(t('graph.maxLatency'))}</div>
+            <div class="cg-value">${maxLat != null ? esc(maxLat) + '<span class="unit">' + esc(t('unit.ms')) + '</span>' : esc(t('common.dash'))}</div>
+          </div>
+        </div>
+        <div class="chart-zone" data-zone="graph" data-channel="${kind}" data-range="${esc(h.range)}" data-blocks="${blocks.length}">
+          <div class="bars-wrap">
+            <div class="bars-yaxis" aria-hidden="true"><span>${esc(fmtInt(scale))}</span><span>${esc(fmtInt(Math.round(scale / 2)))}</span><span>0</span></div>
+            <div class="bars-track" data-row="bars" style="grid-template-columns:repeat(${blocks.length}, minmax(0, 1fr))">${bars}</div>
+          </div>
+          <div class="tip" hidden></div>
+        </div>
+        <div class="legend">
+          <span class="legend-item"><span class="swatch ok"></span>${esc(t('graph.legendAvailable'))}</span>
+          <span class="legend-item"><span class="swatch partial"></span>${esc(t('graph.legendPartial'))}</span>
+          <span class="legend-item"><span class="swatch down"></span>${esc(t('graph.legendDown'))}</span>
+          <span class="legend-item"><span class="swatch nodata"></span>${esc(t('graph.legendNoData'))}</span>
+          <span class="legend-note">${esc(t('graph.footnote', { step: stepText, block: blockText }))}</span>
+        </div>`);
     }
 
     function channelCard(kind, ch) {
@@ -870,16 +1306,15 @@
       const canDeletePrimary = isPrimary && isRunning && !searching && !!current.warp.reserve;
       const roleLabel = t(isPrimary ? 'channel.primary' : 'channel.reserve');
       const checked = checkedLabel(ch.checked);
-      const uptime = isRunning && ch.uptime_seconds != null ? fmtDuration(ch.uptime_seconds * 1000) : t('common.dash');
+      const uptime = isOperational() && ch.uptime_seconds != null ? fmtDuration(ch.uptime_seconds * 1000) : t('common.dash');
       const actions = isPrimary
         ? `<button class="btn btn-light" type="button" data-action="switch"${canSwitch ? '' : ' disabled'}>${ICON.arrowRight}<span>${esc(t('channel.actions.switch'))}</span></button>
            <button class="btn btn-ghost-danger" type="button" data-action="delete-primary"${canDeletePrimary ? '' : ' disabled'}>${ICON.trash}<span>${esc(t('channel.actions.deletePrimary'))}</span></button>`
         : `<button class="btn btn-light" type="button" data-action="replace-reserve"${disabled}>${ICON.refresh}<span>${esc(t('channel.actions.replaceReserve'))}</span></button>
            <button class="btn btn-ghost-danger" type="button" data-action="delete-reserve"${disabled}>${ICON.trash}<span>${esc(t('channel.actions.deleteReserve'))}</span></button>`;
       const glyph = isPrimary ? ICON.chart : ICON.shield;
-      const primary = isPrimary ? ' channel-primary' : ' channel-reserve';
       return `
-        <article class="card channel${primary}">
+        <article class="card channel${isPrimary ? ' channel-primary' : ' channel-reserve'}" id="channel-${kind}" data-channel="${kind}">
           <div class="card-top">
             <div class="badges">
               <span class="badge ${isPrimary ? 'badge-dark' : 'badge-soft'}">${esc(roleLabel)}</span>
@@ -891,10 +1326,22 @@
             <div class="endpoint-label">${esc(t('label.endpoint'))}</div>
             <div class="endpoint">${esc(ch.endpoint)}</div>
           </div>
-          <div class="uptime-block">
-            <div class="metric-label">${esc(t('graph.uptime'))}</div>
-            <div class="uptime-value">${esc(uptime)}</div>
+          <div class="channel-metrics">
+            <div class="uptime-block">
+              <div class="metric-label">${esc(t('graph.uptime'))}</div>
+              <div class="uptime-value">${esc(uptime)}</div>
+            </div>
+            <div class="speed-block">
+              <div class="metric-label">${esc(t('channel.speed'))}</div>
+              ${fmtSpeed(ch.speed_mbps)}
+            </div>
+            <div class="latency-block">
+              <div class="metric-label">${esc(t('channel.latency'))}</div>
+              ${fmtLatency(ch.latency_ms)}
+            </div>
           </div>
+          ${channelGraphHtml(kind, ch)}
+          ${channelProfileHtml(ch)}
           <div class="card-foot">
             <span class="checked">${ICON.clock}<span>${esc(checked)}</span></span>
             <div class="card-actions">${actions}</div>
@@ -929,8 +1376,27 @@
         </article>`;
     }
 
-    function emptyChannelCard(primaryEmpty) {
-      if (primaryEmpty) {
+    function emptyChannelCard(kind) {
+      const isPrimary = kind === 'primary';
+      const slot = isPrimary ? 'a' : 'b';
+      const pv = current && current.provisioning ? current.provisioning : {};
+      if (pv.state === 'pending') {
+        return `
+          <article class="card channel channel-empty${isPrimary ? ' primary-empty' : ''} is-pending">
+            <span class="badge badge-warn"><span class="dot"></span>${esc(t('profiles.state.pending'))}</span>
+            <h3 class="card-title">${esc(t('profile.pending.title', { slot }))}</h3>
+            <p class="card-sub">${esc(pv.message || t('profiles.pending.fallback'))}</p>
+          </article>`;
+      }
+      if (pv.state === 'error') {
+        return `
+          <article class="card channel channel-empty${isPrimary ? ' primary-empty' : ''} is-error">
+            <span class="badge badge-danger"><span class="dot"></span>${esc(t('profiles.state.error'))}</span>
+            <h3 class="card-title">${esc(t('profile.error.title', { slot }))}</h3>
+            <p class="card-sub">${esc(pv.message || t('profiles.error.fallback'))}</p>
+          </article>`;
+      }
+      if (isPrimary) {
         return `
           <article class="card channel channel-empty primary-empty">
             <span class="badge badge-soft">${esc(t('channel.primary'))}</span>
@@ -950,11 +1416,11 @@
     function connectCard() {
       const c = current && current.connection ? current.connection : {};
       const proxy = c.proxy_url || c.proxy_address || '';
-      const dns = c.dns_address || '';
-      const tile = (kind, labelKey, value, ariaKey) => `
+      const dns = formatHostPort(c.dns_address, c.dns_port);
+      const tile = (kind, labelKey, value, ariaKey, proto) => `
         <div class="param-tile">
           <div class="param-head">
-            <span class="param-label">${esc(t(labelKey))}</span>
+            <span class="param-label">${esc(t(labelKey))}${proto ? `<span class="connect-proto">${esc(String(proto).toUpperCase())}</span>` : ''}</span>
             <button class="copy-btn" type="button" data-copy="${esc(value)}" data-copy-kind="${kind}" aria-label="${esc(t(ariaKey))}">${ICON.copy}<span>${esc(t('connect.copy'))}</span></button>
           </div>
           <div class="param-value">${esc(value)}</div>
@@ -969,36 +1435,33 @@
             </div>
           </div>
           <div class="param-tiles">
-            ${tile('proxy', 'connect.proxyLabel', proxy, 'connect.ariaCopyProxy')}
-            ${tile('dns', 'connect.dnsLabel', dns, 'connect.ariaCopyDns')}
+            ${tile('proxy', 'connect.proxyLabel', proxy, 'connect.ariaCopyProxy', c.proxy_type)}
+            ${tile('dns', 'connect.dnsLabel', dns, 'connect.ariaCopyDns', c.dns_type)}
           </div>
           <p class="proxy-note">${ICON.info}<span>${esc(t('connect.note'))}</span></p>
         </section>`;
     }
 
-    function vlessStatus(item, isRunning) {
-      const tr = current && current.transport ? current.transport : {};
-      const transportDown = tr.state === 'down';
-      if (!isRunning) return { key: 'tunnel.status.stopped', cls: 'waiting' };
+    function vlessStatus(item) {
+      if (item.healthy === false) return { key: 'tunnel.status.unavailable', cls: 'down' };
+      if (!isOperational()) return { key: 'tunnel.status.stopped', cls: 'stopped' };
       if (item.active) return { key: 'tunnel.status.active', cls: 'active' };
-      if (item.primary && transportDown) return { key: 'tunnel.status.unavailable', cls: 'down' };
       return { key: 'tunnel.status.waiting', cls: 'waiting' };
     }
 
     function previewCard() {
       const items = Array.isArray(current && current.vless) ? current.vless : [];
-      const isRunning = running();
       const rows = items.length
         ? items.map(item => {
-            const st = vlessStatus(item, isRunning);
+            const st = vlessStatus(item);
             return `
-              <div class="preview-row${item.primary ? ' is-primary' : ''}">
+              <div class="preview-row${item.primary ? ' is-primary' : ''}${item.healthy === false ? ' is-unhealthy' : ''}">
                 <span class="preview-dot" aria-hidden="true">${item.primary ? ICON.route : ICON.link}</span>
                 <div class="preview-info">
                   <div class="preview-host">${esc(item.host)}${item.port ? ':' + esc(item.port) : ''}</div>
                   <div class="preview-meta">${esc(t('tunnel.meta', { flow: item.flow || 'xtls-rprx-vision' }))}</div>
                 </div>
-                <span class="preview-status ${st.cls === 'active' ? 'active' : 'waiting'}"><span class="dot"></span>${esc(t(st.key))}</span>
+                <span class="preview-status ${esc(st.cls)}"><span class="dot"></span>${esc(t(st.key))}</span>
               </div>`;
           }).join('')
         : '<div class="preview-empty">' + esc(t('vlessPreview.empty')) + '</div>';
@@ -1167,45 +1630,120 @@
       zone.addEventListener('mouseleave', hide);
     }
 
-    function renderGraph() {
-      if (!current) return;
-      const html = graphCardHtml();
-      if (html === lastGraphHtml) return;
-      const slot = $('#warpGraph');
+    function bindChannelGraphs() {
+      root.querySelectorAll('.chart-zone[data-channel]').forEach(zone => {
+        const kind = zone.dataset.channel;
+        const h = cardHistory[kind];
+        const blocks = h && h.data && Array.isArray(h.data.blocks) ? h.data.blocks : null;
+        const track = zone.querySelector('.bars-track');
+        const tip = zone.querySelector('.tip');
+        if (!blocks || !blocks.length || !track || !tip) return;
+        const hide = () => {
+          tip.hidden = true;
+          zone.querySelectorAll('.bar.is-active').forEach(el => el.classList.remove('is-active'));
+        };
+        zone.addEventListener('mousemove', ev => {
+          const rect = track.getBoundingClientRect();
+          const x = ev.clientX - rect.left;
+          if (x < 0 || x > rect.width) { hide(); return; }
+          const idx = Math.min(blocks.length - 1, Math.max(0, Math.floor((x / rect.width) * blocks.length)));
+          zone.querySelectorAll('.bar.is-active').forEach(el => el.classList.remove('is-active'));
+          const bar = zone.querySelector(`.bar[data-idx="${idx}"]`);
+          if (bar) bar.classList.add('is-active');
+          tip.innerHTML = graphTooltipHtml(blocks[idx], h.data.range);
+          tip.hidden = false;
+          const zoneRect = zone.getBoundingClientRect();
+          const tipW = tip.offsetWidth || 200;
+          const tipH = tip.offsetHeight || 90;
+          const px = ev.clientX - zoneRect.left;
+          const py = ev.clientY - zoneRect.top;
+          let left = px + 14;
+          if (left + tipW > zoneRect.width - 4) left = Math.max(4, px - 14 - tipW);
+          let top = 8;
+          if (top + tipH > zoneRect.height - 4) top = Math.max(4, zoneRect.height - tipH - 4);
+          tip.style.left = left + 'px';
+          tip.style.top = top + 'px';
+        });
+        zone.addEventListener('mouseleave', hide);
+      });
+    }
+
+    function renderWarpBanner() {
+      const slot = $('#warpBanner');
       if (!slot) return;
+      const tr = current && current.transport ? current.transport : {};
+      let html = '';
+      if (tr.state === 'degraded' || tr.state === 'down') {
+        const kind = tr.state === 'down' ? 'danger' : 'warn';
+        html = `
+          <section class="status-banner ${kind}" role="status">
+            <span class="status-banner-icon" aria-hidden="true">${ICON.alert}</span>
+            <div class="status-banner-copy">
+              <strong>${esc(t('transport.banner.' + tr.state + '.title'))}</strong>
+              <p>${esc(tr.message || t('checked.unknown'))}</p>
+            </div>
+            <span class="status-banner-meta">${ICON.clock}<span>${esc(checkedLabel(tr.checked))}</span></span>
+          </section>`;
+      }
+      if (html !== lastBannerHtml) {
+        slot.innerHTML = html;
+        lastBannerHtml = html;
+      }
+    }
+
+    function renderChannelCards() {
+      const slot = $('#warpChannels');
+      if (!slot || !current) return;
+      const w = current.warp || {};
+      const pv = current.provisioning || {};
+      const unavailable = pv.state === 'pending' || pv.state === 'error';
+      let html = '';
+      if (w.primary) html += channelCard('primary', w.primary);
+      else if (w.searching) html += searchingCard(w.search);
+      else html += emptyChannelCard('primary');
+      if (w.reserve) html += channelCard('reserve', w.reserve);
+      else if (w.searching && w.primary) html += searchingCard(w.search);
+      else if (unavailable || w.primary) html += emptyChannelCard('reserve');
+      if (html === lastChannelsHtml) return;
       slot.innerHTML = html;
-      lastGraphHtml = html;
-      bindGraph();
+      lastChannelsHtml = html;
+      bindChannelGraphs();
+    }
+
+    function renderWarpBottom() {
+      const slot = $('#warpBottom');
+      if (!slot || !current) return;
+      const html = connectCard() + previewCard();
+      if (html !== lastBottomHtml) {
+        slot.innerHTML = html;
+        lastBottomHtml = html;
+      }
     }
 
     function renderWarp() {
       if (!current) return;
+      const tr = current.transport || {};
+      const pv = current.provisioning || {};
       const subtitle = $('#warpSubtitle');
       if (subtitle) subtitle.textContent = warpSubtitle();
-      const stats = statsHtml();
-      if (stats !== lastStatsHtml) {
-        const slot = $('#warpStats');
-        if (slot) { slot.innerHTML = stats; lastStatsHtml = stats; }
+      const checked = $('#warpChecked');
+      if (checked) checked.innerHTML = ICON.clock + '<span>' + esc(checkedLabel(tr.checked)) + '</span>';
+      const actions = $('#warpHeroActions');
+      if (actions) {
+        const canRestore = !!(current.warp && current.warp.can_restore);
+        actions.innerHTML = pv.state === 'ready' ? `
+          <button class="btn btn-soft" type="button" data-action="refresh-profiles">${ICON.refresh}<span>${esc(t('profiles.action.refresh'))}</span></button>
+          <button class="btn btn-soft" type="button" data-action="restore-profiles"${canRestore ? '' : ' disabled'} title="${esc(canRestore ? t('profiles.action.restore') : t('profiles.restoreUnavailable'))}">${ICON.undo}<span>${esc(t('profiles.action.restore'))}</span></button>` : '';
       }
-      renderGraph();
-      const w = current.warp || {};
-      let channels = '';
-      if (w.primary) channels += channelCard('primary', w.primary);
-      else if (!w.searching) channels += emptyChannelCard(true);
-      if (w.reserve) channels += channelCard('reserve', w.reserve);
-      else if (w.searching) channels += searchingCard(w.search);
-      else if (w.primary) channels += emptyChannelCard(false);
-      const grid = channels + connectCard() + previewCard();
-      if (grid !== lastGridHtml) {
-        const slot = $('#warpGrid');
-        if (slot) { slot.innerHTML = grid; lastGridHtml = grid; }
-      }
+      renderWarpBanner();
+      renderChannelCards();
+      renderWarpBottom();
     }
 
     function tunnelRow(item, i, total, isRunning) {
-      const st = vlessStatus(item, isRunning);
+      const st = vlessStatus(item);
       return `
-        <li class="tunnel-row${item.primary ? ' is-primary' : ''}">
+        <li class="tunnel-row${item.primary ? ' is-primary' : ''}${item.healthy === false ? ' is-unhealthy' : ''}">
           <span class="order-badge" aria-label="${esc(t('tunnel.orderAria', { n: i + 1 }))}">${i + 1}</span>
           <div class="tunnel-server">
             <div class="tunnel-host">${esc(item.host)}${item.port ? ':' + esc(item.port) : ''}</div>
@@ -1226,9 +1764,10 @@
     function renderVless() {
       if (!current) return;
       const items = Array.isArray(current.vless) ? current.vless : [];
-      const isRunning = running();
-      const activeCount = isRunning ? items.filter(item => item.active).length : 0;
-      const queuedCount = Math.max(0, items.length - activeCount);
+      const isRunning = isOperational();
+      const activeCount = isRunning ? items.filter(item => item.active && item.healthy !== false).length : 0;
+      const queuedCount = items.filter(item => !item.active && item.healthy !== false).length;
+      const unhealthyCount = items.filter(item => item.healthy === false).length;
       const stats = `
         <div class="stats">
           <div class="stat">
@@ -1246,6 +1785,11 @@
             <div class="stat-value">${queuedCount}</div>
             <div class="stat-sub">${esc(t('tunnel.status.waiting'))}</div>
           </div>
+          <div class="stat">
+            <div class="stat-label">${esc(t('vless.stats.unhealthy'))}</div>
+            <div class="stat-value${unhealthyCount ? ' is-bad' : ''}">${unhealthyCount}</div>
+            <div class="stat-sub">${esc(t('tunnel.status.unavailable'))}</div>
+          </div>
         </div>`;
       if (stats !== lastVlessStatsHtml) {
         const slot = $('#vlessStats');
@@ -1261,7 +1805,7 @@
         countEl.setAttribute('aria-label', t('vless.countAria', { count: items.length }));
       }
       const listHtml = items.length
-        ? items.map((item, i) => tunnelRow(item, i, items.length, isRunning)).join('')
+        ? items.map((item, i) => tunnelRow(item, i, items.length)).join('')
         : `<li class="empty"><span class="empty-icon" aria-hidden="true">${ICON.inbox}</span><strong>${esc(t('vless.empty.title'))}</strong><p>${esc(t('vless.empty.text'))}</p></li>`;
       if (listHtml !== lastVlessListHtml) {
         const slot = $('#vlessList');
@@ -1282,6 +1826,227 @@
       }
     }
 
+    const SETTINGS_NUMERIC = new Set(['PROXY_PORT', 'DNS_PORT', 'MTU', 'CHECK_INTERVAL', 'CHECK_FAIL_THRESHOLD', 'PROVISION_RETRY_SECONDS', 'PROVISION_ATTEMPTS', 'LOG_MAX_BYTES', 'LOG_KEEP', 'AVAIL_LOG_MAX_BYTES', 'AVAIL_LOG_KEEP', 'AMNEZIA_JC', 'AMNEZIA_JMIN', 'AMNEZIA_JMAX', 'AMNEZIA_H1', 'AMNEZIA_H2', 'AMNEZIA_H3', 'AMNEZIA_H4']);
+    const SETTINGS_FIELD_META = {
+      PROXY_PORT: { label: 'settings.proxyPort.label', help: 'settings.proxyPort.help', prefix: '127.0.0.1:' },
+      MTU: { label: 'settings.mtu.label', help: 'settings.mtu.help', unitKey: 'settings.mtu.unit' },
+      DNS_LISTEN: { label: 'settings.dnsListen.label', help: 'settings.dnsListen.help', mono: true },
+      DNS_PORT: { label: 'settings.dnsPort.label', help: 'settings.dnsPort.help' },
+      CHECK_INTERVAL: { label: 'settings.checkInterval.label', unitKey: 'settings.checkInterval.unit' },
+      CHECK_FAIL_THRESHOLD: { label: 'settings.failThreshold.label', help: 'settings.failThreshold.help' },
+      PROVISION_RETRY_SECONDS: { label: 'settings.retrySeconds.label', unitKey: 'settings.retrySeconds.unit' },
+      PROVISION_ATTEMPTS: { label: 'settings.provisionAttempts.label' },
+      WARP_ENDPOINT_HOST: { label: 'settings.endpointHost.label', help: 'settings.endpointHost.help', mono: true },
+      WARP_ENDPOINT_PORTS: { label: 'settings.endpointPorts.label', help: 'settings.endpointPorts.help', mono: true },
+      AMNEZIA_JC: { label: 'settings.jc.label' },
+      AMNEZIA_JMIN: { label: 'settings.jmin.label' },
+      AMNEZIA_JMAX: { label: 'settings.jmax.label' },
+      AMNEZIA_H1: { label: 'settings.h1.label' },
+      AMNEZIA_H2: { label: 'settings.h2.label' },
+      AMNEZIA_H3: { label: 'settings.h3.label' },
+      AMNEZIA_H4: { label: 'settings.h4.label' },
+      AMNEZIA_I1: { label: 'settings.i1.label', textarea: true },
+      PROBE_HEALTH_URL: { label: 'settings.healthUrl.label', help: 'settings.healthUrl.help', mono: true },
+      PROBE_SPEED_URL: { label: 'settings.speedUrl.label', help: 'settings.speedUrl.help', mono: true },
+      LOG_MAX_BYTES: { label: 'settings.logMaxBytes.label', human: true },
+      LOG_KEEP: { label: 'settings.logKeep.label' },
+      AVAIL_LOG_MAX_BYTES: { label: 'settings.availLogMaxBytes.label', human: true },
+      AVAIL_LOG_KEEP: { label: 'settings.availLogKeep.label' }
+    };
+
+    function normalizeSettings(data) {
+      const out = {};
+      Object.keys(SETTINGS_FIELD_META).forEach(key => {
+        out[key] = data && data[key] != null ? String(data[key]) : '';
+      });
+      out.control_plane = Array.isArray(data && data.control_plane) ? data.control_plane.map(v => String(v)) : [];
+      return out;
+    }
+    function buildSettingsPayload() {
+      const payload = {};
+      Object.keys(SETTINGS_FIELD_META).forEach(key => {
+        const raw = settingsDraft ? settingsDraft[key] : '';
+        payload[key] = SETTINGS_NUMERIC.has(key) ? Number(raw) : String(raw == null ? '' : raw);
+      });
+      payload.control_plane = settingsDraft && Array.isArray(settingsDraft.control_plane) ? settingsDraft.control_plane.slice() : [];
+      return payload;
+    }
+    function settingsChanged() {
+      settingsDirty = JSON.stringify(settingsDraft) !== JSON.stringify(normalizeSettings(settingsSaved));
+      if (settingsDirty) settingsState = 'dirty';
+      else if (settingsState === 'dirty') settingsState = 'clean';
+      updateSettingsStatus();
+    }
+    function updateSettingsStatus() {
+      const status = $('#settingsStatus');
+      const text = $('#settingsStateText');
+      if (status) status.dataset.state = settingsDirty ? 'dirty' : settingsState;
+      if (text) text.textContent = t('save.state.' + (settingsDirty ? 'dirty' : settingsState));
+      const reset = $('#settingsReset');
+      if (reset) reset.disabled = !settingsDirty || settingsSaving;
+      const save = $('#settingsSave');
+      if (save) save.disabled = settingsSaving || !settingsLoaded;
+    }
+    function settingsFieldHtml(key) {
+      const meta = SETTINGS_FIELD_META[key];
+      const id = 'setting-' + key;
+      const helpId = meta.help ? id + '-help' : '';
+      const described = helpId ? ' aria-describedby="' + helpId + '"' : '';
+      const help = meta.help ? '<p class="field-help" id="' + helpId + '">' + esc(t(meta.help)) + '</p>' : '';
+      const value = settingsDraft ? String(settingsDraft[key] == null ? '' : settingsDraft[key]) : '';
+      const label = '<div class="field-head"><label class="field-label" for="' + id + '">' + esc(t(meta.label)) + '</label><span class="field-key">' + esc(key) + '</span></div>';
+      let control;
+      if (meta.textarea) {
+        control = '<textarea class="control" id="' + id + '" rows="3" spellcheck="false" data-setting="' + key + '"' + described + '>' + esc(value) + '</textarea>';
+      } else if (meta.prefix || meta.unitKey || meta.human) {
+        const prefix = meta.prefix ? '<span class="input-affix">' + esc(meta.prefix) + '</span>' : '';
+        const unit = meta.unitKey ? '<span class="input-unit">' + esc(t(meta.unitKey)) + '</span>' : '';
+        const human = meta.human ? '<span class="input-unit" data-human="' + key + '">' + esc(humanBytes(value)) + '</span>' : '';
+        control = '<div class="input-group">' + prefix +
+          '<input class="control control-inline" id="' + id + '" type="number" inputmode="numeric" data-setting="' + key + '" value="' + esc(value) + '"' + described + '>' +
+          unit + human + '</div>';
+      } else {
+        const type = SETTINGS_NUMERIC.has(key) ? 'number' : 'text';
+        const cls = meta.mono ? ' mono' : '';
+        const mode = type === 'number' ? ' inputmode="numeric"' : ' spellcheck="false" autocomplete="off"';
+        control = '<input class="control' + cls + '" id="' + id + '" type="' + type + '"' + mode + ' data-setting="' + key + '" value="' + esc(value) + '"' + described + '>';
+      }
+      return '<div class="field">' + label + control + help + '</div>';
+    }
+    function cpRowsHtml() {
+      const list = settingsDraft && Array.isArray(settingsDraft.control_plane) ? settingsDraft.control_plane : [];
+      return list.map((url, i) => {
+        const removeLabel = t('cp.removeAria', { n: i + 1 });
+        const inputLabel = t('cp.urlAria', { n: i + 1 });
+        return '<div class="cp-row">' +
+          '<span class="cp-index" aria-hidden="true">' + (i + 1) + '</span>' +
+          '<input type="url" inputmode="url" spellcheck="false" autocomplete="off" data-cp-index="' + i + '" aria-label="' + esc(inputLabel) + '" value="' + esc(url) + '">' +
+          '<button class="icon-btn" type="button" data-cp-del="' + i + '" aria-label="' + esc(removeLabel) + '" title="' + esc(removeLabel) + '"' + (list.length <= 1 ? ' disabled' : '') + '>' + ICON.trash + '</button>' +
+          '</div>';
+      }).join('');
+    }
+    function settingsViewHtml() {
+      const hero = `
+        <div class="hero">
+          <div class="hero-copy">
+            <div class="eyebrow">${esc(t('settings.eyebrow'))}</div>
+            <h1>${esc(t('settings.title'))}</h1>
+            <p>${esc(t('settings.subtitle'))}</p>
+          </div>
+        </div>`;
+      if (!settingsDraft) {
+        if (settingsError) {
+          return hero + `<div class="card settings-error"><p class="field-help">${esc(settingsError)}</p><button class="btn btn-soft" type="button" data-retry-settings>${ICON.refresh}<span>${esc(t('settings.retry'))}</span></button></div>`;
+        }
+        return hero + `<div class="card settings-error"><p class="field-help">${esc(t('settings.loading'))}</p></div>`;
+      }
+      const statusState = settingsDirty ? 'dirty' : settingsState;
+      return `${hero}
+        <div class="save-bar" role="region" aria-label="${esc(t('save.aria'))}">
+          <div class="save-status" id="settingsStatus" data-state="${esc(statusState)}" aria-live="polite">
+            <span class="save-dot" aria-hidden="true"></span><span id="settingsStateText">${esc(t('save.state.' + statusState))}</span>
+          </div>
+          <div class="save-actions">
+            <button class="btn btn-soft" id="settingsReset" type="button"${settingsDirty && !settingsSaving ? '' : ' disabled'}>${ICON.refresh}<span>${esc(t('save.reset'))}</span></button>
+            <button class="btn btn-dark" id="settingsSave" type="button"${settingsSaving ? ' disabled' : ''}>${ICON.check}<span>${esc(t('save.submit'))}</span></button>
+          </div>
+        </div>
+        <div class="bento settings-grid">
+          <section class="card settings-card clients-card span-7">
+            <div class="card-head"><span class="card-icon" aria-hidden="true">${ICON.link}</span><div class="card-heading"><h2 class="card-title">${esc(t('clients.title'))}</h2><p class="card-sub">${esc(t('clients.subtitle'))}</p></div></div>
+            <div class="field-grid">
+              ${settingsFieldHtml('PROXY_PORT')}${settingsFieldHtml('MTU')}${settingsFieldHtml('DNS_LISTEN')}${settingsFieldHtml('DNS_PORT')}
+            </div>
+            <p class="inline-notice">${ICON.info}<span>${esc(t('clients.notice'))}</span></p>
+          </section>
+          <section class="card settings-card span-5">
+            <div class="card-head"><span class="card-icon" aria-hidden="true">${ICON.search}</span><div class="card-heading"><h2 class="card-title">${esc(t('probes.title'))}</h2><p class="card-sub">${esc(t('probes.subtitle'))}</p></div></div>
+            <div class="field-grid" style="grid-template-columns:1fr">
+              ${settingsFieldHtml('PROBE_HEALTH_URL')}${settingsFieldHtml('PROBE_SPEED_URL')}
+            </div>
+          </section>
+          <section class="card settings-card span-7">
+            <div class="card-head"><span class="card-icon" aria-hidden="true">${ICON.route}</span><div class="card-heading"><h2 class="card-title">${esc(t('work.title'))}</h2><p class="card-sub">${esc(t('work.subtitle'))}</p></div></div>
+            <div class="form-group"><h3 class="group-label">${esc(t('work.group.check'))}</h3><div class="field-grid">${settingsFieldHtml('CHECK_INTERVAL')}${settingsFieldHtml('CHECK_FAIL_THRESHOLD')}</div></div>
+            <div class="form-group"><h3 class="group-label">${esc(t('work.group.registration'))}</h3><div class="field-grid">${settingsFieldHtml('PROVISION_RETRY_SECONDS')}${settingsFieldHtml('PROVISION_ATTEMPTS')}</div></div>
+            <div class="form-group"><h3 class="group-label">${esc(t('work.group.endpoints'))}</h3><div class="field-grid">${settingsFieldHtml('WARP_ENDPOINT_HOST')}${settingsFieldHtml('WARP_ENDPOINT_PORTS')}</div></div>
+          </section>
+          <section class="card settings-card span-5">
+            <div class="card-head"><span class="card-icon" aria-hidden="true">${ICON.server}</span><div class="card-heading"><h2 class="card-title">${esc(t('cp.title'))}</h2><p class="card-sub">${esc(t('cp.subtitle'))}</p></div><span class="card-key">control_plane</span></div>
+            <div class="cp-list" id="cpList">${cpRowsHtml()}</div>
+            <button class="btn btn-soft btn-small cp-add" id="cpAdd" type="button">${ICON.plus}<span>${esc(t('cp.add'))}</span></button>
+          </section>
+          <section class="card settings-card span-12">
+            <div class="card-head"><span class="card-icon" aria-hidden="true">${ICON.shield}</span><div class="card-heading"><h2 class="card-title">${esc(t('awg.title'))}</h2><p class="card-sub">${esc(t('awg.subtitle'))}</p></div></div>
+            <p class="awg-note">${ICON.info}<span>${esc(t('awg.note'))}</span></p>
+            <div class="awg-grid">
+              <div class="subpanel awg-panel"><h3 class="subpanel-title">${esc(t('awg.packets.title'))}</h3><p class="subpanel-help">${esc(t('awg.packets.subtitle'))}</p><div class="field-grid compact">${settingsFieldHtml('AMNEZIA_JC')}${settingsFieldHtml('AMNEZIA_JMIN')}${settingsFieldHtml('AMNEZIA_JMAX')}</div></div>
+              <div class="subpanel awg-panel"><h3 class="subpanel-title">${esc(t('awg.headers.title'))}</h3><p class="subpanel-help">${esc(t('awg.headers.subtitle'))}</p><div class="field-grid compact">${settingsFieldHtml('AMNEZIA_H1')}${settingsFieldHtml('AMNEZIA_H2')}${settingsFieldHtml('AMNEZIA_H3')}${settingsFieldHtml('AMNEZIA_H4')}</div></div>
+              <div class="subpanel awg-panel signature"><h3 class="subpanel-title">${esc(t('awg.signature.title'))}</h3><p class="subpanel-help">${esc(t('awg.signature.subtitle'))}</p>${settingsFieldHtml('AMNEZIA_I1')}</div>
+            </div>
+          </section>
+          <section class="card settings-card span-12">
+            <div class="card-head"><span class="card-icon" aria-hidden="true">${ICON.inbox}</span><div class="card-heading"><h2 class="card-title">${esc(t('logs.title'))}</h2><p class="card-sub">${esc(t('logs.subtitle'))}</p></div></div>
+            <div class="log-grid">
+              <div class="subpanel log-panel"><h3 class="subpanel-title">${esc(t('logs.main.title'))}</h3><div class="field-grid">${settingsFieldHtml('LOG_MAX_BYTES')}${settingsFieldHtml('LOG_KEEP')}</div></div>
+              <div class="subpanel log-panel"><h3 class="subpanel-title">${esc(t('logs.avail.title'))}</h3><div class="field-grid">${settingsFieldHtml('AVAIL_LOG_MAX_BYTES')}${settingsFieldHtml('AVAIL_LOG_KEEP')}</div></div>
+            </div>
+          </section>
+        </div>`;
+    }
+    function renderSettings(force) {
+      const slot = $('#settingsRoot');
+      if (!slot) return;
+      const html = settingsViewHtml();
+      if (!force && html === lastSettingsHtml) return;
+      slot.innerHTML = html;
+      lastSettingsHtml = html;
+      updateSettingsStatus();
+    }
+    async function loadSettings() {
+      if (settingsLoading) return;
+      settingsLoading = true;
+      settingsError = '';
+      try {
+        const data = await request('/settings');
+        settingsSaved = data;
+        if (!settingsDirty || !settingsDraft) {
+          settingsDraft = normalizeSettings(data);
+          settingsDirty = false;
+          settingsState = 'clean';
+        }
+        settingsLoaded = true;
+      } catch (e) {
+        settingsError = e.message || String(e);
+      } finally {
+        settingsLoading = false;
+        if (activeTab === 'settings') {
+          lastSettingsHtml = '';
+          renderSettings(true);
+        }
+      }
+    }
+    async function saveSettings() {
+      if (settingsSaving || !settingsLoaded || !settingsDraft) return;
+      settingsSaving = true;
+      updateSettingsStatus();
+      try {
+        const data = await request('/settings', { method: 'PUT', body: buildSettingsPayload() });
+        settingsSaved = data;
+        settingsDraft = normalizeSettings(data);
+        settingsDirty = false;
+        settingsState = 'saved';
+        lastSettingsHtml = '';
+        renderSettings(true);
+        showToast(t('toast.saved'));
+      } catch (e) {
+        showToast(e.message || String(e));
+      } finally {
+        settingsSaving = false;
+        updateSettingsStatus();
+      }
+    }
+
     function renderAll() {
       document.documentElement.lang = lang;
       document.title = t('app.title');
@@ -1291,6 +2056,7 @@
         renderWarp();
         renderVless();
       }
+      renderSettings(true);
       const footerVersion = $('#footerVersion');
       if (footerVersion) {
         footerVersion.textContent = t('footer.version', { version: (current && current.version) || t('common.dash') });
@@ -1298,44 +2064,15 @@
       updateFormError();
     }
 
-    async function loadHistory(force) {
-      if (!current) return;
-      ensureGraphChannel();
-      const ep = graphEndpoint();
-      if (!ep) {
-        historyData = null;
-        historyError = '';
-        historyLoading = false;
-        renderGraph();
-        return;
+    function renderLive() {
+      updateTopbar();
+      if (current) {
+        renderWarp();
+        renderVless();
       }
-      const key = ep + '|' + graphRange;
-      if (!force && historyCache.has(key)) {
-        historyData = historyCache.get(key);
-        historyError = '';
-        historyLoading = false;
-        renderGraph();
-        return;
-      }
-      const seq = ++historyReqSeq;
-      historyLoading = true;
-      historyError = '';
-      renderGraph();
-      try {
-        const data = await request('/availability?endpoint=' + encodeURIComponent(ep) + '&range=' + encodeURIComponent(graphRange));
-        if (seq !== historyReqSeq) return;
-        historyCache.set(key, data);
-        historyData = data;
-        historyError = '';
-      } catch (e) {
-        if (seq !== historyReqSeq) return;
-        historyData = null;
-        historyError = e.message || String(e);
-      } finally {
-        if (seq === historyReqSeq) {
-          historyLoading = false;
-          renderGraph();
-        }
+      const footerVersion = $('#footerVersion');
+      if (footerVersion) {
+        footerVersion.textContent = t('footer.version', { version: (current && current.version) || t('common.dash') });
       }
     }
 
@@ -1351,13 +2088,8 @@
     function handleState(state) {
       offline = false;
       current = state;
-      ensureGraphChannel();
-      renderAll();
-      const sig = historySignature(state);
-      if (sig !== historySig) {
-        historySig = sig;
-        loadHistory(true);
-      }
+      syncHistories();
+      renderLive();
     }
 
     async function perform(path, options, okKey) {
@@ -1393,6 +2125,20 @@
     }
 
     function handleWarpAction(action) {
+      if (action === 'refresh-profiles') {
+        perform('/warp/refresh', { method: 'POST' }, 'profiles.action.refreshToast');
+        return;
+      }
+      if (action === 'restore-profiles') {
+        askConfirm({
+          title: t('dialog.restore.title'),
+          text: t('dialog.restore.text'),
+          confirmLabel: t('dialog.restore.confirm'),
+          danger: true,
+          onConfirm: () => perform('/warp/restore', { method: 'POST' }, 'dialog.restore.toast')
+        });
+        return;
+      }
       if (!running()) return;
       if (action === 'switch') {
         askConfirm({
@@ -1460,7 +2206,7 @@
         showToast(e.message || String(e));
       } finally {
         autostartPending = false;
-        renderAll();
+        renderLive();
       }
     }
 
@@ -1534,14 +2280,19 @@
     }
 
     function setTab(name, focus) {
-      if (name !== 'warp' && name !== 'vless') return;
+      if (name !== 'warp' && name !== 'vless' && name !== 'settings') return;
       activeTab = name;
       try { history.replaceState(null, '', '#' + name); } catch (e) {}
       try { localStorage.setItem('warp-transport.tab', name); } catch (e) {}
       applyTab();
       if (current) {
         if (name === 'warp') renderWarp();
-        else renderVless();
+        else if (name === 'vless') renderVless();
+      }
+      if (name === 'settings') {
+        lastSettingsHtml = '';
+        renderSettings(true);
+        if (!settingsLoaded || !settingsDirty) loadSettings();
       }
       if (focus) {
         const tab = root.querySelector('[data-tab="' + name + '"]');
@@ -1568,7 +2319,7 @@
       });
       eventSource.onopen = () => {
         offline = false;
-        if (current) renderAll();
+        if (current) renderLive();
         else updateTopbar();
       };
       eventSource.onerror = () => {
@@ -1584,10 +2335,9 @@
         const state = await request('/state');
         current = state;
         offline = false;
-        ensureGraphChannel();
-        historySig = historySignature(state);
+        syncHistories();
         renderAll();
-        loadHistory(true);
+        loadSettings();
       } catch (e) {
         offline = true;
         current = null;
@@ -1598,37 +2348,72 @@
     }
 
     root.addEventListener('click', event => {
-      const rangeBtn = event.target.closest('[data-range]');
+      const rangeBtn = event.target.closest('[data-channel-range]');
       if (rangeBtn) {
+        const kind = rangeBtn.dataset.channelRange;
         const next = rangeBtn.dataset.range;
-        if (next && next !== graphRange) {
-          graphRange = next;
-          historyData = historyCache.get((graphEndpoint() || '') + '|' + graphRange) || null;
-          historyError = '';
-          historyLoading = false;
-          renderGraph();
-          loadHistory(true);
-          const btn = root.querySelector('#warpGraph [data-range="' + next + '"]');
+        const h = cardHistory[kind];
+        if (h && RANGE_KEYS.includes(next) && h.range !== next) {
+          h.range = next;
+          h.sig = '';
+          h.error = '';
+          const ch = current && current.warp ? current.warp[kind] : null;
+          h.data = ch && ch.endpoint ? historyCache.get(ch.endpoint + '|' + next) || null : null;
+          h.loading = false;
+          syncHistories();
+          renderChannelCards();
+          const btn = root.querySelector('#channel-' + kind + ' [data-range="' + next + '"]');
           if (btn) btn.focus({ preventScroll: true });
         }
         return;
       }
-      const graphCh = event.target.closest('[data-graph-channel]');
-      if (graphCh && !graphCh.disabled) {
-        const next = graphCh.dataset.graphChannel;
-        if (next && next !== graphChannel) {
-          graphChannel = next;
-          historyData = historyCache.get((graphEndpoint() || '') + '|' + graphRange) || null;
-          historyError = '';
-          historyLoading = false;
-          renderGraph();
-          loadHistory(true);
-          const btn = root.querySelector('#warpGraph [data-graph-channel="' + next + '"]');
-          if (btn) btn.focus({ preventScroll: true });
+      const retryHistory = event.target.closest('[data-retry-history]');
+      if (retryHistory) {
+        const kind = retryHistory.dataset.retryHistory;
+        const h = cardHistory[kind];
+        const ch = current && current.warp ? current.warp[kind] : null;
+        if (h && ch && ch.endpoint) {
+          historyCache.delete(ch.endpoint + '|' + h.range);
+          h.sig = '';
+          h.error = '';
+          syncHistories();
+          renderChannelCards();
         }
         return;
       }
-      if (event.target.closest('[data-retry-history]')) { loadHistory(true); return; }
+      if (event.target.closest('[data-retry-settings]')) { loadSettings(); return; }
+      if (event.target.closest('#settingsReset')) {
+        if (!settingsDirty || settingsSaving) return;
+        settingsDraft = normalizeSettings(settingsSaved);
+        settingsDirty = false;
+        settingsState = 'clean';
+        lastSettingsHtml = '';
+        renderSettings(true);
+        return;
+      }
+      if (event.target.closest('#settingsSave')) { saveSettings(); return; }
+      if (event.target.closest('#cpAdd')) {
+        if (!settingsDraft || settingsSaving) return;
+        settingsDraft.control_plane.push('');
+        settingsChanged();
+        lastSettingsHtml = '';
+        renderSettings(true);
+        const inputs = root.querySelectorAll('[data-cp-index]');
+        if (inputs.length) inputs[inputs.length - 1].focus();
+        return;
+      }
+      const delCp = event.target.closest('[data-cp-del]');
+      if (delCp && !delCp.disabled) {
+        if (!settingsDraft || settingsSaving) return;
+        const index = Number(delCp.dataset.cpDel);
+        if (Array.isArray(settingsDraft.control_plane) && settingsDraft.control_plane.length > 1 && index >= 0 && index < settingsDraft.control_plane.length) {
+          settingsDraft.control_plane.splice(index, 1);
+          settingsChanged();
+          lastSettingsHtml = '';
+          renderSettings(true);
+        }
+        return;
+      }
       const tab = event.target.closest('[data-tab]');
       if (tab) { setTab(tab.dataset.tab, true); return; }
       const openTab = event.target.closest('[data-open-tab]');
@@ -1653,6 +2438,27 @@
     });
 
     root.addEventListener('input', event => {
+      const target = event.target;
+      if (target && target.dataset && target.dataset.setting) {
+        if (!settingsDraft) return;
+        const key = target.dataset.setting;
+        settingsDraft[key] = target.value;
+        if (key === 'LOG_MAX_BYTES' || key === 'AVAIL_LOG_MAX_BYTES') {
+          const human = root.querySelector('[data-human="' + key + '"]');
+          if (human) human.textContent = humanBytes(target.value);
+        }
+        settingsChanged();
+        return;
+      }
+      if (target && target.dataset && target.dataset.cpIndex != null) {
+        if (!settingsDraft) return;
+        const index = Number(target.dataset.cpIndex);
+        if (Array.isArray(settingsDraft.control_plane) && index >= 0 && index < settingsDraft.control_plane.length) {
+          settingsDraft.control_plane[index] = target.value;
+          settingsChanged();
+        }
+        return;
+      }
       if (event.target && event.target.id === 'linkInput') {
         linkDraft = event.target.value;
         if (formErrorKey || formErrorText) {

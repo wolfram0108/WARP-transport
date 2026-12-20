@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -113,7 +114,11 @@ func validateSettings(p SettingsPayload) error {
 	if strings.TrimSpace(p.WarpEndpointHost) == "" {
 		return errors.New("WARP_ENDPOINT_HOST: домен обязателен")
 	}
-	for _, port := range strings.Fields(p.WarpEndpointPorts) {
+	ports := strings.Fields(p.WarpEndpointPorts)
+	if len(ports) == 0 {
+		return errors.New("WARP_ENDPOINT_PORTS: укажите хотя бы один порт")
+	}
+	for _, port := range ports {
 		n, err := strconv.Atoi(port)
 		if err != nil || n < 1 || n > 65535 {
 			return errors.New("WARP_ENDPOINT_PORTS: укажите порты 1..65535 через пробел")
@@ -188,10 +193,27 @@ func (d *Daemon) UpdateSettings(p SettingsPayload) error {
 		cleaned = append(cleaned, strings.TrimSpace(u))
 	}
 	next.ProvisionURLs = append([]string(nil), cleaned...)
+	oldControl, readErr := os.ReadFile(store.ControlPlaneFile)
+	hadControl := readErr == nil
+	if readErr != nil && !os.IsNotExist(readErr) {
+		return fmt.Errorf("чтение control_plane: %w", readErr)
+	}
 	if err := store.SaveControlPlane(cleaned); err != nil {
 		return fmt.Errorf("сохранение control_plane: %w", err)
 	}
 	if err := store.SaveSettings(next); err != nil {
+		var rollbackErr error
+		if hadControl {
+			rollbackErr = os.WriteFile(store.ControlPlaneFile, oldControl, 0644)
+		} else {
+			rollbackErr = os.Remove(store.ControlPlaneFile)
+			if os.IsNotExist(rollbackErr) {
+				rollbackErr = nil
+			}
+		}
+		if rollbackErr != nil {
+			return fmt.Errorf("сохранение настроек: %w; откат control_plane: %v", err, rollbackErr)
+		}
 		return fmt.Errorf("сохранение настроек: %w", err)
 	}
 	d.mu.Lock()

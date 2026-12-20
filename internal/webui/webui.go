@@ -61,25 +61,7 @@ func build() (bundle, error) {
 				return
 			}
 		}
-		script := "(function(){\n'use strict';\nconst CSS = String.raw`" + string(css) + "`;\nconst HTML = String.raw`" + string(html) + "`;\n" + string(app) + `
-class WarpTransportPanel extends HTMLElement {
-  connectedCallback() {
-    if (this.shadowRoot) return;
-    const root = this.attachShadow({ mode: 'open' });
-    const style = document.createElement('style');
-    style.textContent = CSS;
-    root.appendChild(style);
-    const frag = document.createElement('div');
-    frag.innerHTML = HTML;
-    while (frag.firstChild) root.appendChild(frag.firstChild);
-    boot(root, this);
-  }
-}
-if (!customElements.get('warp-transport-panel')) {
-  customElements.define('warp-transport-panel', WarpTransportPanel);
-}
-})();
-`
+		script := "(function(){\n'use strict';\nconst CSS = String.raw`" + string(css) + "`;\nconst HTML = String.raw`" + string(html) + "`;\n" + string(app) + "\n})();\n"
 		built = bundle{script: []byte(script), gzipped: gzipBytes([]byte(script)), etag: etagOf([]byte(script)), page: page, pageTag: etagOf(page)}
 	})
 	return built, err
