@@ -333,7 +333,7 @@ if [ -n "$SB_EXT" ]; then
     if [ -x /etc/init.d/podkop ] && [ -x /usr/bin/podkop ] && { singbox_process_running || /etc/init.d/podkop status >/dev/null 2>&1; }; then
       PODKOP_WAS_RUNNING=1
     fi
-    say "настройки и init-скрипт sing-box сохраняются; копия бинаря не создаётся"
+    say "сохраняю настройки и init-скрипт sing-box"
   fi
   if [ "$PM" = "opkg" ]; then
     if [ "$UPGRADE_SINGBOX" = 1 ] && ! singbox_package_owns_binary; then
