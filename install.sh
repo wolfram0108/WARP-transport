@@ -29,14 +29,8 @@ skip_msg() { printf '  [SKIP] %s\n' "$*"; }
 preflight_dependencies() {
   _manifest="$1"
   _failed=0
-  while IFS='|' read -r dep_type dep_name dep_target dep_timeout dep_condition dep_attempts; do
+  while IFS='|' read -r dep_type dep_name dep_target dep_timeout dep_attempts; do
     case "$dep_type" in ''|'#'*) continue ;; esac
-    case "$dep_condition" in
-      always) ;;
-      profiles_missing) if [ -s /etc/warp-transport/warp.json ]; then skip_msg "$dep_name — WARP-профили уже есть"; continue; fi ;;
-      profiles_present) if [ ! -s /etc/warp-transport/warp.json ]; then skip_msg "$dep_name — WARP-профилей ещё нет"; continue; fi ;;
-      *) continue ;;
-    esac
     case "$dep_type" in
       https)
         wait_msg "preflight: $dep_name — $dep_target"
@@ -55,9 +49,16 @@ preflight_dependencies() {
           ok_msg "preflight: $dep_name — доступен (HTTP $_code)"
         fi
         ;;
+      *)
+        fail_msg "preflight: $dep_name — неизвестный тип $dep_type"
+        _failed=1
+        ;;
     esac
   done < "$_manifest"
-  [ "$_failed" = 0 ] || die "не все внешние зависимости доступны; установка остановлена"
+  if [ "$_failed" != 0 ]; then
+    rm -f /tmp/wt-opkg-update.log /tmp/wt-opkg-dep.log /tmp/wt-apk-update.log /tmp/wt-apk-dep.log
+    die "не все внешние зависимости доступны; установка остановлена"
+  fi
 }
 
 refresh_pm_lists() {
@@ -217,6 +218,24 @@ ensure_panel_firewall() {
   fi
 }
 
+remove_panel_firewall() {
+  if [ ! -f /etc/config/firewall ] || ! command -v uci >/dev/null 2>&1; then
+    return 0
+  fi
+  _removed=0
+  _rules="$(uci -q show firewall | sed -n 's/^firewall\.\([A-Za-z0-9_]*\)=rule$/\1/p')"
+  for _r in $_rules; do
+    case "$_r" in allow_*_warp) ;; *) continue ;; esac
+    case "$(uci -q get firewall.$_r.name)" in Allow-*-WARP) ;; *) continue ;; esac
+    uci -q delete "firewall.$_r" && _removed=1
+  done
+  if [ "$_removed" = 1 ]; then
+    uci commit firewall
+    /etc/init.d/firewall reload >/dev/null 2>&1 || true
+  fi
+  return 0
+}
+
 ver_ge() {
   awk -v a="$1" -v b="$2" 'BEGIN {
     na=split(a,x,"."); nb=split(b,y,".");
@@ -342,16 +361,107 @@ SERVICES_PENDING=0
 SERVICES_DONE=0
 
 if [ "$MODE" = "remove" ]; then
-  [ -x /etc/init.d/warp-transport ] && /etc/init.d/warp-transport stop >/dev/null 2>&1 || true
-  [ -x /etc/init.d/warp-transport ] && /etc/init.d/warp-transport disable >/dev/null 2>&1 || true
-  if [ "$PM" = "opkg" ]; then
-    opkg remove warp-transport >/dev/null 2>&1 || true
+  PANEL_REMOVE_SINGBOX=0
+  [ -f /etc/warp-transport/installer-singbox-package ] && PANEL_REMOVE_SINGBOX=1
+  PANEL_REMOVE_AWG=""
+  [ -f /etc/warp-transport/installer-awg-packages ] && PANEL_REMOVE_AWG="$(cat /etc/warp-transport/installer-awg-packages)"
+  PODKOP_PRESENT=0
+  if [ "$PM" = opkg ]; then
+    opkg list-installed 2>/dev/null | grep -q '^podkop ' && PODKOP_PRESENT=1
   else
-    apk del warp-transport >/dev/null 2>&1 || true
+    apk info -e podkop >/dev/null 2>&1 && PODKOP_PRESENT=1
   fi
+  step "Удаление warp-transport"
+  wait_msg "остановка и отключение службы"
+  if [ -x /etc/init.d/warp-transport ]; then
+    /etc/init.d/warp-transport stop >/dev/null 2>&1 || true
+    /etc/init.d/warp-transport disable >/dev/null 2>&1 || true
+    ok_msg "служба остановлена и отключена"
+  else
+    skip_msg "служба warp-transport не установлена"
+  fi
+  wait_msg "удаление пакета warp-transport"
+  if [ "$PM" = "opkg" ]; then
+    if opkg list-installed 2>/dev/null | grep -q '^warp-transport '; then
+      if run_bounded "$NET_TIMEOUT" opkg remove warp-transport >/tmp/wt-remove.log 2>&1; then
+        ok_msg "пакет warp-transport удалён"
+      else
+        fail_msg "пакет warp-transport не удалён"
+        die "не удалось удалить пакет warp-transport"
+      fi
+    else
+      skip_msg "пакет warp-transport не установлен"
+    fi
+  else
+    if apk info -e warp-transport >/dev/null 2>&1; then
+      if run_bounded "$NET_TIMEOUT" apk del warp-transport >/tmp/wt-remove.log 2>&1; then
+        ok_msg "пакет warp-transport удалён"
+      else
+        fail_msg "пакет warp-transport не удалён"
+        die "не удалось удалить пакет warp-transport"
+      fi
+    else
+      skip_msg "пакет warp-transport не установлен"
+    fi
+  fi
+  step "Зависимости"
+  if [ "$PODKOP_PRESENT" = 1 ]; then
+    skip_msg "sing-box-extended и AmneziaWG используются podkop — оставлены"
+  else
+    if [ "$PANEL_REMOVE_SINGBOX" = 1 ]; then
+      wait_msg "удаление sing-box-extended"
+      if [ "$PM" = opkg ]; then
+        if opkg list-installed 2>/dev/null | grep -q '^sing-box-extended '; then
+          if run_bounded "$NET_TIMEOUT" opkg remove sing-box-extended >/tmp/wt-remove.log 2>&1; then ok_msg "sing-box-extended удалён"; else fail_msg "sing-box-extended не удалён"; fi
+        else
+          skip_msg "sing-box-extended не установлен"
+        fi
+      else
+        if apk info -e sing-box-extended >/dev/null 2>&1; then
+          if run_bounded "$NET_TIMEOUT" apk del sing-box-extended >/tmp/wt-remove.log 2>&1; then ok_msg "sing-box-extended удалён"; else fail_msg "sing-box-extended не удалён"; fi
+        else
+          skip_msg "sing-box-extended не установлен"
+        fi
+      fi
+    else
+      skip_msg "sing-box-extended не устанавливался установщиком или существовал до него — оставлен"
+    fi
+    for _p in $(printf '%s\n' $PANEL_REMOVE_AWG | sort -u); do
+      [ -n "$_p" ] || continue
+      wait_msg "удаление $_p"
+      if [ "$PM" = opkg ]; then
+        if opkg list-installed 2>/dev/null | grep -q "^$_p "; then
+          if run_bounded "$NET_TIMEOUT" opkg remove "$_p" >/tmp/wt-remove.log 2>&1; then ok_msg "$_p удалён"; else fail_msg "$_p не удалён"; fi
+        else
+          skip_msg "$_p не установлен"
+        fi
+      else
+        if apk info -e "$_p" >/dev/null 2>&1; then
+          if run_bounded "$NET_TIMEOUT" apk del "$_p" >/tmp/wt-remove.log 2>&1; then ok_msg "$_p удалён"; else fail_msg "$_p не удалён"; fi
+        else
+          skip_msg "$_p не установлен"
+        fi
+      fi
+    done
+  fi
+  step "Очистка"
+  wait_msg "удаление данных, профилей и журналов"
+  rm -rf /etc/warp-transport /var/run/warp-transport /usr/share/warp-transport
+  rm -f /var/log/warp-transport.log /var/log/warp-transport.log.* /var/log/warp-transport-availability.log /var/log/warp-transport-availability.log.*
+  rm -f /tmp/wt-opkg-*.log /tmp/wt-apk-*.log /tmp/wt-singbox-*.log /tmp/wt-podkop-*.log /tmp/wt-install*.log /tmp/wt-preflight.log /tmp/wt-remove.log
+  if [ ! -e /etc/warp-transport ]; then
+    ok_msg "данные, профили и журналы удалены"
+  else
+    fail_msg "каталог /etc/warp-transport не удалён"
+    die "не удалось удалить /etc/warp-transport"
+  fi
+  wait_msg "удаление правила firewall"
+  remove_panel_firewall
+  ok_msg "правила firewall очищены"
   rm -rf /tmp/luci-modulecache /tmp/luci-indexcache*
   [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1 || true
-  ok_msg "warp-transport удалён; данные /etc/warp-transport сохранены"
+  step "Готово"
+  ok_msg "warp-transport удалён полностью"
   exit 0
 fi
 
@@ -474,6 +584,7 @@ install_packages ip-full firewall4 kmod-inet-diag kmod-tun kmod-nft-queue
 step "AmneziaWG"
 AWG_BASE="https://github.com/${AWG_REPO}/releases/download/v$REL"
 AWG_FILES=""
+AWG_NEW=""
 for p in kmod-amneziawg amneziawg-tools; do
   installed=0
   if [ "$PM" = "opkg" ]; then
@@ -491,6 +602,7 @@ for p in kmod-amneziawg amneziawg-tools; do
   wait_msg "проверка SHA-256 $p"
   if verify_github_asset "$AWG_REPO" "v${REL}" "$AWG_ASSET" "$TMP/${p}.${EXT}"; then ok_msg "SHA-256 $p подтверждена"; fi
   AWG_FILES="$AWG_FILES $TMP/${p}.${EXT}"
+  AWG_NEW="$AWG_NEW $p"
 done
 
 if [ -n "$AWG_FILES" ]; then
@@ -523,6 +635,10 @@ if [ -n "$AWG_FILES" ]; then
     fi
   fi
   ok_msg "пакеты AmneziaWG установлены"
+  if [ -n "$AWG_NEW" ]; then
+    mkdir -p /etc/warp-transport
+    { [ -f /etc/warp-transport/installer-awg-packages ] && cat /etc/warp-transport/installer-awg-packages; printf '%s\n' $AWG_NEW; } | sort -u > /etc/warp-transport/installer-awg-packages
+  fi
 fi
 
 if [ "$PM" = opkg ]; then
@@ -547,7 +663,9 @@ step "sing-box-extended"
 SB_URL="https://github.com/${SB_REPO}/releases/download/v${SB_VERSION}/sing-box-extended_${SB_VERSION}_openwrt_${ARCH}.${EXT}"
 SB_EXT=""
 UPGRADE_SINGBOX=0
+SINGBOX_PREEXISTING=0
 if [ -x /usr/bin/sing-box ]; then
+  SINGBOX_PREEXISTING=1
   SB_VER="$(singbox_version)"
   if singbox_supported "$SB_VER"; then
     ok_msg "sing-box $SB_VER уже установлен"
@@ -633,6 +751,10 @@ if [ -n "$SB_EXT" ]; then
     SERVICES_PENDING=1
   fi
   if [ "$SB_INSTALLED" = 1 ]; then
+    if [ "$SINGBOX_PREEXISTING" = 0 ]; then
+      mkdir -p /etc/warp-transport
+      printf 'sing-box-extended\n' > /etc/warp-transport/installer-singbox-package
+    fi
     ok_msg "sing-box-extended $NEW_SB_VER установлен"
   else
     fail_msg "$PM сообщил об ошибке, но версия /usr/bin/sing-box: $NEW_SB_VER"

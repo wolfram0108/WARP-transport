@@ -85,12 +85,11 @@ func DefaultSettings() Settings {
 }
 
 type PreflightDependency struct {
-	Type      string
-	Name      string
-	Target    string
-	Timeout   int
-	Condition string
-	Attempts  int
+	Type     string
+	Name     string
+	Target   string
+	Timeout  int
+	Attempts int
 }
 
 func PreflightEntries() []PreflightDependency {
@@ -102,7 +101,7 @@ func PreflightEntries() []PreflightDependency {
 			continue
 		}
 		parts := strings.Split(line, "|")
-		if len(parts) < 5 {
+		if len(parts) < 4 {
 			continue
 		}
 		timeout, _ := strconv.Atoi(parts[3])
@@ -110,13 +109,13 @@ func PreflightEntries() []PreflightDependency {
 			timeout = 10
 		}
 		attempts := 1
-		if len(parts) > 5 {
-			if n, err := strconv.Atoi(parts[5]); err == nil && n > 0 {
+		if len(parts) > 4 {
+			if n, err := strconv.Atoi(parts[4]); err == nil && n > 0 {
 				attempts = n
 			}
 		}
 		out = append(out, PreflightDependency{
-			Type: parts[0], Name: parts[1], Target: parts[2], Timeout: timeout, Condition: parts[4], Attempts: attempts,
+			Type: parts[0], Name: parts[1], Target: parts[2], Timeout: timeout, Attempts: attempts,
 		})
 	}
 	return out

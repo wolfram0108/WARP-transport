@@ -41,7 +41,8 @@ wget -qO- https://raw.githubusercontent.com/wolfram0108/WARP-transport/master/in
 wget -qO- https://raw.githubusercontent.com/wolfram0108/WARP-transport/master/install.sh | sh -s -- remove
 ```
 
-При удалении пакет и служба убираются, конфигурация в `/etc/warp-transport` сохраняется.
+При удалении убираются пакет, служба, созданное установщиком правило firewall, данные `/etc/warp-transport`, журналы и временные файлы; повторная установка выполняется как чистая.
+Существовавший до установки `sing-box` не удаляется, даже если установщик его обновил. После неудачной проверки preflight файлы и журналы установщика не остаются; пакеты, поставленные для проверки, не откатываются.
 
 ## Использование
 

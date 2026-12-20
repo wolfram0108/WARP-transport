@@ -14,7 +14,7 @@ func TestPreflightManifestDrivesProvisionURL(t *testing.T) {
 			break
 		}
 	}
-	if control.Type != "https" || control.Target == "" || control.Condition != "profiles_missing" || control.Timeout <= 0 || control.Attempts <= 0 {
+	if control.Type != "https" || control.Target == "" || control.Timeout <= 0 || control.Attempts <= 0 {
 		t.Fatalf("invalid cloudflare control dependency: %#v", control)
 	}
 	if got := DefaultSettings().ProvisionURL; got != control.Target {
