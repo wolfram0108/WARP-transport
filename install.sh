@@ -619,13 +619,6 @@ install_packages ip-full firewall4 kmod-inet-diag kmod-tun kmod-nft-queue
 
 step "AmneziaWG"
 AWG_BASE="https://github.com/${AWG_REPO}/releases/download/v$REL"
-AWG_FROM_RELEASE=0
-case "${REL}|${ARCH}|${TGT}" in
-  24.10.2\|mipsel_24kc\|ramips_mt7621)
-    AWG_BASE="${RELEASE_URL}"
-    AWG_FROM_RELEASE=1
-    ;;
-esac
 AWG_FILES=""
 AWG_NEW=""
 for p in kmod-amneziawg amneziawg-tools; do
@@ -644,18 +637,7 @@ for p in kmod-amneziawg amneziawg-tools; do
   wait_msg "загрузка $p"
   if fetch "$AWG_BASE/${AWG_ASSET}" "$TMP/${p}.${EXT}"; then ok_msg "$p загружен"; else fail_msg "$p не загружен"; die "не удалось скачать $p для ${REL}/${ARCH}/${TGT}"; fi
   wait_msg "проверка SHA-256 $p"
-  if [ "$AWG_FROM_RELEASE" = 1 ]; then
-    if [ ! -f "$TMP/awg-sums" ]; then
-      if fetch "${RELEASE_URL}/SHA256SUMS" "$TMP/awg-sums"; then ok_msg "SHA256SUMS релиза загружен"; else fail_msg "SHA256SUMS релиза не загружен"; die "не удалось получить SHA256SUMS релиза"; fi
-    fi
-    _exp="$(awk -v f="$AWG_ASSET" '$2==f {print $1; exit}' "$TMP/awg-sums")"
-    _act="$(sha256sum "$TMP/${p}.${EXT}" | awk '{print $1}')"
-    [ -n "$_exp" ] || die "в SHA256SUMS релиза нет $AWG_ASSET"
-    [ "$_exp" = "$_act" ] || die "контрольная сумма $AWG_ASSET не совпадает"
-    ok_msg "SHA-256 $p подтверждена"
-  else
-    if verify_github_asset "$AWG_REPO" "v${REL}" "$AWG_ASSET" "$TMP/${p}.${EXT}"; then ok_msg "SHA-256 $p подтверждена"; fi
-  fi
+  if verify_github_asset "$AWG_REPO" "v${REL}" "$AWG_ASSET" "$TMP/${p}.${EXT}"; then ok_msg "SHA-256 $p подтверждена"; fi
   AWG_FILES="$AWG_FILES $TMP/${p}.${EXT}"
   AWG_NEW="$AWG_NEW $p"
 done
