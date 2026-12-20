@@ -158,20 +158,21 @@ type Daemon struct {
 	telemetryTried    map[string]time.Time
 	telemetryCancel   context.CancelFunc
 
-	subs          map[chan []byte]struct{}
-	wake          chan struct{}
-	ctx           context.Context
-	cancel        context.CancelFunc
-	lastPublished []byte
-	provisioning  bool
-	provisionErr  string
-	provisionNext time.Time
-	provisionCh   chan provisionResult
-	refreshCh     chan provisionResult
-	refreshing    bool
-	refreshNext   time.Time
-	refreshErr    string
-	refreshPath   string
+	subs           map[chan []byte]struct{}
+	wake           chan struct{}
+	ctx            context.Context
+	cancel         context.CancelFunc
+	lastPublished  []byte
+	provisioning   bool
+	provisionErr   string
+	provisionNext  time.Time
+	provisionCh    chan provisionResult
+	refreshCh      chan provisionResult
+	refreshing     bool
+	refreshNext    time.Time
+	refreshErr     string
+	refreshPath    string
+	autoSearchNext time.Time
 }
 
 func New(appVersion string) (*Daemon, error) {
@@ -388,6 +389,40 @@ func (d *Daemon) maybeStartRefresh() {
 		d.refreshCh <- provisionResult{warp: w, err: err, path: path}
 		d.signalWake()
 	}()
+}
+
+func (d *Daemon) ensureAutoSearchLocked() {
+	if !d.enabled || d.health != "down" || d.probeAt == "" || len(d.state.Vless) == 0 {
+		return
+	}
+	if d.search != nil && d.search.Searching {
+		return
+	}
+	if !d.autoSearchNext.IsZero() && time.Now().Before(d.autoSearchNext) {
+		return
+	}
+	d.autoSearchNext = time.Now().Add(20 * time.Second)
+	slot := "a"
+	if d.state.Reserve != "" {
+		slot = d.state.Reserve
+	} else if d.state.Primary != "" {
+		slot = d.state.Primary
+	}
+	if slot == d.state.Primary {
+		d.state.Primary = ""
+	} else if slot == d.state.Reserve {
+		d.state.Reserve = ""
+	}
+	d.state.Slots[slot] = model.SlotState{}
+	d.kernel.TeardownSlot(slot)
+	d.ifaceUp[slot] = false
+	d.ifaceEndpoint[slot] = ""
+	d.stateVersion++
+	if err := store.SaveState(d.state); err != nil {
+		log.Printf("save state: %v", err)
+	}
+	log.Printf("auto-search: no working WARP channel, starting search for slot %s", slot)
+	d.startSearchLocked(slot, "Нет рабочих WARP-каналов — автоматически ищем доступный эндпоинт.")
 }
 
 func (d *Daemon) resetTelemetryLocked() {
@@ -629,6 +664,11 @@ func (d *Daemon) Run(ctx context.Context) {
 		if enabled {
 			d.reconcile(ctx)
 		}
+		if enabled {
+			d.mu.Lock()
+			d.ensureAutoSearchLocked()
+			d.mu.Unlock()
+		}
 		select {
 		case <-ctx.Done():
 			d.shutdown()
@@ -775,6 +815,11 @@ func (d *Daemon) stopSingBoxLocked() {
 }
 
 func (d *Daemon) startSingBoxLocked(cfgPath, hash string) error {
+	probe, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", d.settings.ProxyPort))
+	if err != nil {
+		return fmt.Errorf("локальный порт %d занят: %v", d.settings.ProxyPort, err)
+	}
+	_ = probe.Close()
 	var out io.Writer = os.Stderr
 	if rot := logutil.Default(); rot != nil {
 		out = rot

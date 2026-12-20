@@ -795,6 +795,26 @@ fi
 ok_msg "WARP-профили готовы"
 if /etc/init.d/warp-transport status >/dev/null 2>&1; then ok_msg "служба warp-transport запущена"; else fail_msg "служба warp-transport не запущена"; die "служба warp-transport не запустилась, смотрите /var/log/warp-transport.log"; fi
 
+step "Проверка WARP"
+wait_msg "ожидание handshake WARP"
+_handshake=0
+_attempt=0
+while [ "$_attempt" -lt 45 ]; do
+  _awg="$(command -v awg 2>/dev/null || command -v amneziawg 2>/dev/null || true)"
+  if [ -n "$_awg" ] && "$_awg" show 2>/dev/null | grep -q 'latest handshake:'; then
+    _handshake=1
+    break
+  fi
+  _attempt=$((_attempt + 1))
+  sleep 1
+done
+if [ "$_handshake" = 1 ]; then
+  ok_msg "WARP handshake установлен"
+else
+  fail_msg "WARP handshake не установлен"
+  die "WARP не установил handshake; проверьте warp.json и параметры AmneziaWG, подробности в /var/log/warp-transport.log"
+fi
+
 step "Firewall"
 wait_msg "проверка правила для порта ${PANEL_PORT}"
 ensure_panel_firewall
