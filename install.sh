@@ -47,11 +47,17 @@ preflight_dependencies() {
           if [ -n "$_code" ] && [ "$_code" != 000 ]; then
             ok_msg "preflight: $dep_name — $_target доступен (HTTP $_code)"
             _dep_ok=1
+            break
           else
-            fail_msg "preflight: $dep_name — $_target недоступен"
+            wait_msg "preflight: $dep_name — $_target недоступен, пробуем следующий"
           fi
         done
-        [ "$_dep_ok" = 1 ] || _failed=1
+        if [ "$_dep_ok" = 1 ]; then
+          ok_msg "preflight: $dep_name — доступен"
+        else
+          fail_msg "preflight: $dep_name — недоступен на всех адресах"
+          _failed=1
+        fi
         ;;
       *)
         fail_msg "preflight: $dep_name — неизвестный тип $dep_type"
