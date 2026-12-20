@@ -171,6 +171,9 @@ jobs:
         run: |
           set -euo pipefail
           cp internal/store/preflight.conf release-assets/preflight.conf
+          if [ -d packages/24.10.2 ]; then
+            cp packages/24.10.2/*.ipk release-assets/
+          fi
           cd release-assets
           ls -lh
           sha256sum *.ipk *.apk preflight.conf > SHA256SUMS

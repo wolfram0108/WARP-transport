@@ -192,27 +192,34 @@ ensure_panel_firewall() {
     skip_msg "firewall: uci/firewall недоступен"
     return 0
   fi
-  zones="$(uci -q show firewall | sed -n 's/^firewall\.\([A-Za-z0-9_]*\)=zone$/\1/p')"
+  zones="$(uci -q show firewall | sed -n 's/^firewall\.\([^=]*\)=zone$/\1/p')"
   changed=0
   for z in $zones; do
     name="$(uci -q get firewall.$z.name)"
     [ -n "$name" ] || name="$z"
     case "$(uci -q get firewall.$z.input)" in REJECT|DROP) ;; *) continue ;; esac
     already=0
-    mirror=0
-    rules="$(uci -q show firewall | sed -n 's/^firewall\.\([A-Za-z0-9_]*\)=rule$/\1/p')"
+    expose=0
+    rules="$(uci -q show firewall | sed -n 's/^firewall\.\([^=]*\)=rule$/\1/p')"
     for r in $rules; do
       [ "$(uci -q get firewall.$r.enabled)" = "0" ] && continue
       [ "$(uci -q get firewall.$r.target)" = "ACCEPT" ] || continue
       [ "$(uci -q get firewall.$r.src)" = "$name" ] || continue
       proto="$(uci -q get firewall.$r.proto)"
       ports="$(uci -q get firewall.$r.dest_port)"
-      case " $proto " in *" tcp "*|*" all "*) ;; *) continue ;; esac
-      case " $ports " in *" $PANEL_PORT "*) already=1; break ;; esac
-      case " $ports " in *" 80 "*|*" 443 "*) mirror=1 ;; esac
+      proto_ok=0
+      [ -z "$proto" ] && proto_ok=1
+      for pr in $proto; do
+        case "$pr" in tcp|all) proto_ok=1 ;; esac
+      done
+      [ "$proto_ok" = 1 ] || continue
+      for p in $ports; do
+        [ "$p" = "$PANEL_PORT" ] && already=1
+        case "$p" in 80|443) expose=1 ;; esac
+      done
     done
     [ "$already" = 1 ] && continue
-    [ "$mirror" = 1 ] || continue
+    [ "$expose" = 1 ] || continue
     sec="allow_${z}_warp"
     uci set firewall.$sec=rule
     uci set firewall.$sec.name="Allow-${name}-WARP"
@@ -239,7 +246,7 @@ remove_panel_firewall() {
     return 0
   fi
   _removed=0
-  _rules="$(uci -q show firewall | sed -n 's/^firewall\.\([A-Za-z0-9_]*\)=rule$/\1/p')"
+  _rules="$(uci -q show firewall | sed -n 's/^firewall\.\([^=]*\)=rule$/\1/p')"
   for _r in $_rules; do
     case "$_r" in allow_*_warp) ;; *) continue ;; esac
     case "$(uci -q get firewall.$_r.name)" in Allow-*-WARP) ;; *) continue ;; esac
@@ -381,6 +388,8 @@ if [ "$MODE" = "remove" ]; then
   [ -f /etc/warp-transport/installer-singbox-package ] && PANEL_REMOVE_SINGBOX=1
   PANEL_REMOVE_AWG=""
   [ -f /etc/warp-transport/installer-awg-packages ] && PANEL_REMOVE_AWG="$(cat /etc/warp-transport/installer-awg-packages)"
+  # AmneziaWG is a required runtime dependency; remove both current and pre-existing packages when podkop is absent.
+  PANEL_REMOVE_AWG="$PANEL_REMOVE_AWG kmod-amneziawg amneziawg-tools"
   PODKOP_PRESENT=0
   if [ "$PM" = opkg ]; then
     opkg list-installed 2>/dev/null | grep -q '^podkop ' && PODKOP_PRESENT=1
@@ -396,6 +405,9 @@ if [ "$MODE" = "remove" ]; then
   else
     skip_msg "служба warp-transport не установлена"
   fi
+  AWG_REMOVE_IFACES=""
+  _awg_rm="$(command -v awg 2>/dev/null || command -v amneziawg 2>/dev/null || true)"
+  [ -n "$_awg_rm" ] && AWG_REMOVE_IFACES="$("$_awg_rm" show interfaces 2>/dev/null || true)"
   wait_msg "удаление пакета warp-transport"
   if [ "$PM" = "opkg" ]; then
     if opkg list-installed 2>/dev/null | grep -q '^warp-transport '; then
@@ -459,6 +471,14 @@ if [ "$MODE" = "remove" ]; then
         fi
       fi
     done
+    if [ -z "$AWG_REMOVE_IFACES" ] && lsmod 2>/dev/null | grep -q '^amneziawg '; then
+      wait_msg "выгрузка модуля amneziawg"
+      if modprobe -r amneziawg >/dev/null 2>&1 || rmmod amneziawg >/dev/null 2>&1; then
+        ok_msg "модуль amneziawg выгружен"
+      else
+        fail_msg "модуль amneziawg не выгружен"
+      fi
+    fi
   fi
   step "Очистка"
   wait_msg "удаление данных, профилей и журналов"
@@ -599,6 +619,13 @@ install_packages ip-full firewall4 kmod-inet-diag kmod-tun kmod-nft-queue
 
 step "AmneziaWG"
 AWG_BASE="https://github.com/${AWG_REPO}/releases/download/v$REL"
+AWG_FROM_RELEASE=0
+case "${REL}|${ARCH}|${TGT}" in
+  24.10.2\|mipsel_24kc\|ramips_mt7621)
+    AWG_BASE="${RELEASE_URL}"
+    AWG_FROM_RELEASE=1
+    ;;
+esac
 AWG_FILES=""
 AWG_NEW=""
 for p in kmod-amneziawg amneziawg-tools; do
@@ -610,13 +637,25 @@ for p in kmod-amneziawg amneziawg-tools; do
   fi
   if [ "$installed" = "1" ]; then
     ok_msg "$p уже установлен"
+    AWG_NEW="$AWG_NEW $p"
     continue
   fi
   AWG_ASSET="${p}_v${REL}_${ARCH}_${TGT}.${EXT}"
   wait_msg "загрузка $p"
   if fetch "$AWG_BASE/${AWG_ASSET}" "$TMP/${p}.${EXT}"; then ok_msg "$p загружен"; else fail_msg "$p не загружен"; die "не удалось скачать $p для ${REL}/${ARCH}/${TGT}"; fi
   wait_msg "проверка SHA-256 $p"
-  if verify_github_asset "$AWG_REPO" "v${REL}" "$AWG_ASSET" "$TMP/${p}.${EXT}"; then ok_msg "SHA-256 $p подтверждена"; fi
+  if [ "$AWG_FROM_RELEASE" = 1 ]; then
+    if [ ! -f "$TMP/awg-sums" ]; then
+      if fetch "${RELEASE_URL}/SHA256SUMS" "$TMP/awg-sums"; then ok_msg "SHA256SUMS релиза загружен"; else fail_msg "SHA256SUMS релиза не загружен"; die "не удалось получить SHA256SUMS релиза"; fi
+    fi
+    _exp="$(awk -v f="$AWG_ASSET" '$2==f {print $1; exit}' "$TMP/awg-sums")"
+    _act="$(sha256sum "$TMP/${p}.${EXT}" | awk '{print $1}')"
+    [ -n "$_exp" ] || die "в SHA256SUMS релиза нет $AWG_ASSET"
+    [ "$_exp" = "$_act" ] || die "контрольная сумма $AWG_ASSET не совпадает"
+    ok_msg "SHA-256 $p подтверждена"
+  else
+    if verify_github_asset "$AWG_REPO" "v${REL}" "$AWG_ASSET" "$TMP/${p}.${EXT}"; then ok_msg "SHA-256 $p подтверждена"; fi
+  fi
   AWG_FILES="$AWG_FILES $TMP/${p}.${EXT}"
   AWG_NEW="$AWG_NEW $p"
 done
@@ -651,10 +690,10 @@ if [ -n "$AWG_FILES" ]; then
     fi
   fi
   ok_msg "пакеты AmneziaWG установлены"
-  if [ -n "$AWG_NEW" ]; then
-    mkdir -p /etc/warp-transport
-    { [ -f /etc/warp-transport/installer-awg-packages ] && cat /etc/warp-transport/installer-awg-packages; printf '%s\n' $AWG_NEW; } | sort -u > /etc/warp-transport/installer-awg-packages
-  fi
+fi
+if [ -n "$AWG_NEW" ]; then
+  mkdir -p /etc/warp-transport
+  { [ -f /etc/warp-transport/installer-awg-packages ] && cat /etc/warp-transport/installer-awg-packages; printf '%s\n' $AWG_NEW; } | sort -u > /etc/warp-transport/installer-awg-packages
 fi
 
 if [ "$PM" = opkg ]; then
@@ -820,12 +859,15 @@ _attempt=0
 while [ "$_attempt" -lt 45 ]; do
   _awg="$(command -v awg 2>/dev/null || command -v amneziawg 2>/dev/null || true)"
   if [ -n "$_awg" ]; then
-    _hs_line="$("$_awg" show 2>/dev/null | grep -m1 'latest handshake:' || true)"
-    _hs_secs="$(printf '%s\n' "$_hs_line" | sed -n 's/.*latest handshake: \([0-9][0-9]*\) second.*/\1/p')"
-    case "$_hs_line" in
-      *"latest handshake: less than a second"*) _handshake=1 ;;
-    esac
-    if [ -n "$_hs_secs" ] && [ "$_hs_secs" -le 10 ]; then _handshake=1; fi
+    for _if in $("$_awg" show interfaces 2>/dev/null); do
+      _hs_epoch="$("$_awg" show "$_if" latest-handshakes 2>/dev/null | awk 'NR==1 {print $NF}')"
+      case "$_hs_epoch" in ''|*[!0-9]*) _hs_epoch=0 ;; esac
+      _hs_age=$(( $(date +%s) - _hs_epoch ))
+      if [ "$_hs_epoch" -gt 0 ] && [ "$_hs_age" -ge 0 ] && [ "$_hs_age" -le 180 ]; then
+        _handshake=1
+      fi
+      [ "$_handshake" = 1 ] && break
+    done
     [ "$_handshake" = 1 ] && break
   fi
   _attempt=$((_attempt + 1))

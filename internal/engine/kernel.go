@@ -211,7 +211,17 @@ func (k *Kernel) SetupSlot(slot, endpoint string) error {
 		return fail("подъём "+iface, err, out)
 	}
 	if out, err := command(awg, "setconf", iface, confPath); err != nil {
-		return fail("настройка "+iface, err, out)
+		compat, removed := awgConfWithoutI1(conf)
+		if !removed {
+			return fail("настройка "+iface, err, out)
+		}
+		if werr := os.WriteFile(confPath, []byte(compat), 0600); werr != nil {
+			return fail("настройка "+iface, werr, out)
+		}
+		if out2, err2 := command(awg, "setconf", iface, confPath); err2 != nil {
+			return fail("настройка "+iface, err2, out2)
+		}
+		log.Printf("amneziawg: установленная версия не поддерживает I1, интерфейс %s настроен без I1", iface)
 	}
 	if out, err := k.ip("route", "replace", "default", "dev", iface, "src", addr4src, "metric", "100", "table", table); err != nil {
 		return fail("маршрут "+table, err, out)

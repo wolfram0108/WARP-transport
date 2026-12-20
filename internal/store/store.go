@@ -364,9 +364,7 @@ func parseSettings(r io.Reader, s Settings) Settings {
 				s.AmneziaH4 = n
 			}
 		case "AMNEZIA_I1":
-			if v != "" {
-				s.AmneziaI1 = v
-			}
+			s.AmneziaI1 = v
 		}
 	}
 	return s
