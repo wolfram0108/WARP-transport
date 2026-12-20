@@ -261,11 +261,13 @@ func (d *Daemon) pollProvisioning() {
 		if res.err == nil && res.warp != nil {
 			d.opMu.Lock()
 			d.mu.Lock()
+			now := time.Now()
 			d.warp = res.warp
 			d.kernel.SetWarp(res.warp)
 			d.provisioning = false
 			d.provisionErr = ""
 			d.provisionNext = time.Time{}
+			d.refreshNext = nextRefreshAt(res.warp, d.settings, now)
 			d.ifaceUp = map[string]bool{}
 			d.ifaceEndpoint = map[string]string{}
 			d.health = "starting"
