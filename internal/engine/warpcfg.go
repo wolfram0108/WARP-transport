@@ -14,13 +14,15 @@ type WarpSession struct {
 	PrivateKey    string   `json:"private_key"`
 	PeerPublicKey string   `json:"peer_public_key"`
 	Address       []string `json:"address"`
+	ExpiresAt     string   `json:"expires_at,omitempty"`
 }
 
 type WarpFile struct {
-	MTU      int                        `json:"mtu"`
-	Amnezia  map[string]json.RawMessage `json:"amnezia"`
-	Sessions map[string]WarpSession     `json:"sessions"`
-	IssuedAt string                     `json:"issued_at,omitempty"`
+	MTU       int                        `json:"mtu"`
+	Amnezia   map[string]json.RawMessage `json:"amnezia"`
+	Sessions  map[string]WarpSession     `json:"sessions"`
+	IssuedAt  string                     `json:"issued_at,omitempty"`
+	ExpiresAt string                     `json:"expires_at,omitempty"`
 }
 
 func LoadWarpFile() (*WarpFile, error) {

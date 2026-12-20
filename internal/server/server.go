@@ -37,6 +37,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/transport/autostart", s.setAutostart)
 	s.mux.HandleFunc("POST /api/v1/warp/switch-reserve", s.action(s.d.SwitchToReserve))
 	s.mux.HandleFunc("POST /api/v1/warp/replace-reserve", s.action(s.d.ReplaceReserve))
+	s.mux.HandleFunc("POST /api/v1/warp/refresh", s.action(s.d.RequestRefresh))
+	s.mux.HandleFunc("POST /api/v1/warp/restore", s.action(s.d.RestoreWarpProfiles))
 	s.mux.HandleFunc("DELETE /api/v1/warp/primary", s.action(s.d.DeletePrimary))
 	s.mux.HandleFunc("DELETE /api/v1/warp/reserve", s.action(s.d.DeleteReserve))
 	s.mux.HandleFunc("POST /api/v1/vless", s.addVless)

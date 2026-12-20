@@ -32,6 +32,9 @@ func provisionRetryInterval(s store.Settings) time.Duration {
 }
 
 type cfResponse struct {
+	Account struct {
+		TTL string `json:"ttl"`
+	} `json:"account"`
 	Config struct {
 		Interface struct {
 			Addresses struct {
@@ -120,7 +123,8 @@ func registerWarpSessionWith(client *http.Client, endpoint string) (WarpSession,
 	}
 	return WarpSession{
 		PrivateKey: privB64, PeerPublicKey: out.Config.Peers[0].PublicKey,
-		Address: []string{v4 + "/32", v6 + "/128"},
+		Address:   []string{v4 + "/32", v6 + "/128"},
+		ExpiresAt: out.Account.TTL,
 	}, nil
 }
 
@@ -263,6 +267,15 @@ func saveWarpProfiles(s store.Settings, sessions map[string]WarpSession) (*WarpF
 		"sessions":  sessions,
 		"issued_at": time.Now().UTC().Format(time.RFC3339),
 	}
+	var expires time.Time
+	for _, session := range sessions {
+		if t, err := time.Parse(time.RFC3339Nano, session.ExpiresAt); err == nil && (expires.IsZero() || t.Before(expires)) {
+			expires = t
+		}
+	}
+	if !expires.IsZero() {
+		w["expires_at"] = expires.UTC().Format(time.RFC3339)
+	}
 	b, err := json.MarshalIndent(w, "", "  ")
 	if err != nil {
 		return nil, err
@@ -277,6 +290,18 @@ func saveWarpProfiles(s store.Settings, sessions map[string]WarpSession) (*WarpF
 	}
 	log.Printf("WARP-профили сохранены в %s (0600)", path)
 	return LoadWarpFile()
+}
+
+func writeWarpFile(w *WarpFile) error {
+	b, err := json.MarshalIndent(w, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(store.Dir, "warp.json.rollback")
+	if err := os.WriteFile(tmp, append(b, '\n'), 0600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(store.Dir, "warp.json"))
 }
 
 func ensureWarpProfiles(s store.Settings) error {

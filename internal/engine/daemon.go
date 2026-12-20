@@ -83,8 +83,13 @@ type ConnectionInfo struct {
 }
 
 type ProvisionInfo struct {
-	State   string `json:"state"`
-	Message string `json:"message,omitempty"`
+	State        string `json:"state"`
+	Message      string `json:"message,omitempty"`
+	IssuedAt     string `json:"issued_at,omitempty"`
+	ExpiresAt    string `json:"expires_at,omitempty"`
+	RefreshAt    string `json:"refresh_at,omitempty"`
+	RefreshPath  string `json:"refresh_path,omitempty"`
+	RefreshError string `json:"refresh_error,omitempty"`
 }
 
 type Snapshot struct {
@@ -158,21 +163,23 @@ type Daemon struct {
 	telemetryTried    map[string]time.Time
 	telemetryCancel   context.CancelFunc
 
-	subs           map[chan []byte]struct{}
-	wake           chan struct{}
-	ctx            context.Context
-	cancel         context.CancelFunc
-	lastPublished  []byte
-	provisioning   bool
-	provisionErr   string
-	provisionNext  time.Time
-	provisionCh    chan provisionResult
-	refreshCh      chan provisionResult
-	refreshing     bool
-	refreshNext    time.Time
-	refreshErr     string
-	refreshPath    string
-	autoSearchNext time.Time
+	subs               map[chan []byte]struct{}
+	wake               chan struct{}
+	ctx                context.Context
+	cancel             context.CancelFunc
+	lastPublished      []byte
+	provisioning       bool
+	provisionErr       string
+	provisionNext      time.Time
+	provisionCh        chan provisionResult
+	refreshCh          chan provisionResult
+	refreshing         bool
+	refreshNext        time.Time
+	refreshErr         string
+	refreshPath        string
+	autoSearchNext     time.Time
+	warpPrev           *WarpFile
+	refreshVerifyUntil time.Time
 }
 
 func New(appVersion string) (*Daemon, error) {
@@ -207,15 +214,7 @@ func New(appVersion string) (*Daemon, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	refreshNext := time.Time{}
 	if seconds := settings.ProvisionRefreshSeconds; seconds > 0 && warpProfilesReady(warp) {
-		issued := time.Now()
-		if warp.IssuedAt != "" {
-			if t, err := time.Parse(time.RFC3339, warp.IssuedAt); err == nil {
-				issued = t
-			}
-		} else if fi, err := os.Stat(filepath.Join(store.Dir, "warp.json")); err == nil {
-			issued = fi.ModTime()
-		}
-		refreshNext = issued.Add(time.Duration(seconds) * time.Second)
+		refreshNext = nextRefreshAt(warp, settings, time.Now())
 	}
 	d := &Daemon{
 		appVersion: appVersion,
@@ -320,6 +319,23 @@ func refreshInterval(s store.Settings) time.Duration {
 	return time.Duration(seconds) * time.Second
 }
 
+func nextRefreshAt(w *WarpFile, s store.Settings, now time.Time) time.Time {
+	if w != nil && w.ExpiresAt != "" {
+		if expires, err := time.Parse(time.RFC3339, w.ExpiresAt); err == nil {
+			if remaining := time.Until(expires); remaining > 0 {
+				return now.Add(remaining / 2)
+			}
+			return now.Add(time.Minute)
+		}
+	}
+	if w != nil && w.IssuedAt != "" {
+		if issued, err := time.Parse(time.RFC3339, w.IssuedAt); err == nil {
+			return issued.Add(refreshInterval(s))
+		}
+	}
+	return now.Add(refreshInterval(s))
+}
+
 func (d *Daemon) pollRefresh() {
 	select {
 	case res := <-d.refreshCh:
@@ -334,8 +350,12 @@ func (d *Daemon) pollRefresh() {
 				d.refreshErr = "warp.json не содержит профили a, b, probe"
 			}
 			d.refreshNext = now.Add(provisionRetryInterval(d.settings))
+			if res.path == "direct" && d.health == "up" {
+				d.refreshNext = now.Add(2 * time.Second)
+			}
 			log.Printf("WARP refresh failed (%s): %s", res.path, d.refreshErr)
 		} else {
+			d.warpPrev = d.warp
 			d.warp = res.warp
 			d.kernel.SetWarp(res.warp)
 			d.ifaceUp = map[string]bool{}
@@ -344,7 +364,8 @@ func (d *Daemon) pollRefresh() {
 			d.provisionErr = ""
 			d.refreshErr = ""
 			d.refreshPath = res.path
-			d.refreshNext = now.Add(refreshInterval(d.settings))
+			d.refreshNext = nextRefreshAt(res.warp, d.settings, now)
+			d.refreshVerifyUntil = now.Add(30 * time.Second)
 			d.health = "starting"
 			d.healthMsg = "Применение обновлённых WARP-профилей"
 			d.checked = now.UTC().Format(time.RFC3339)
@@ -355,6 +376,47 @@ func (d *Daemon) pollRefresh() {
 		d.opMu.Unlock()
 	default:
 	}
+}
+
+func (d *Daemon) checkRefreshRollback() {
+	d.mu.Lock()
+	if d.refreshVerifyUntil.IsZero() || time.Now().Before(d.refreshVerifyUntil) {
+		d.mu.Unlock()
+		return
+	}
+	if d.health == "up" {
+		d.refreshVerifyUntil = time.Time{}
+		d.warpPrev = nil
+		d.mu.Unlock()
+		return
+	}
+	prev := d.warpPrev
+	d.mu.Unlock()
+	if prev == nil {
+		return
+	}
+	d.opMu.Lock()
+	d.mu.Lock()
+	if err := writeWarpFile(prev); err != nil {
+		log.Printf("WARP refresh rollback write failed: %v", err)
+		d.refreshVerifyUntil = time.Now().Add(30 * time.Second)
+		d.mu.Unlock()
+		d.opMu.Unlock()
+		return
+	}
+	d.warp = prev
+	d.kernel.SetWarp(prev)
+	d.ifaceUp = map[string]bool{}
+	d.ifaceEndpoint = map[string]string{}
+	d.health = "starting"
+	d.healthMsg = "Откат WARP-профилей после неудачного обновления"
+	d.refreshVerifyUntil = time.Time{}
+	d.warpPrev = nil
+	d.refreshNext = nextRefreshAt(prev, d.settings, time.Now())
+	log.Printf("WARP refresh rolled back to previous profiles: transport did not recover")
+	d.publishLocked()
+	d.mu.Unlock()
+	d.opMu.Unlock()
 }
 
 func (d *Daemon) maybeStartRefresh() {
@@ -389,6 +451,56 @@ func (d *Daemon) maybeStartRefresh() {
 		d.refreshCh <- provisionResult{warp: w, err: err, path: path}
 		d.signalWake()
 	}()
+}
+
+func (d *Daemon) RequestRefresh() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !warpProfilesReady(d.warp) {
+		return errors.New("WARP-профили не готовы")
+	}
+	if d.refreshing {
+		return errors.New("обновление WARP уже выполняется")
+	}
+	d.refreshNext = time.Now().Add(-time.Second)
+	d.refreshErr = ""
+	d.signalWake()
+	return nil
+}
+
+func (d *Daemon) RestoreWarpProfiles() error {
+	b, err := os.ReadFile(filepath.Join(store.Dir, "warp.json.prev"))
+	if err != nil {
+		return fmt.Errorf("нет сохранённых предыдущих WARP-профилей: %v", err)
+	}
+	var prev WarpFile
+	if err := json.Unmarshal(b, &prev); err != nil {
+		return fmt.Errorf("warp.json.prev повреждён: %v", err)
+	}
+	if !warpProfilesReady(&prev) {
+		return errors.New("warp.json.prev не содержит профили a, b, probe")
+	}
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := writeWarpFile(&prev); err != nil {
+		return fmt.Errorf("не удалось восстановить warp.json.prev: %v", err)
+	}
+	d.warp = &prev
+	d.kernel.SetWarp(&prev)
+	d.ifaceUp = map[string]bool{}
+	d.ifaceEndpoint = map[string]string{}
+	d.refreshErr = ""
+	d.refreshVerifyUntil = time.Time{}
+	d.warpPrev = nil
+	d.refreshNext = nextRefreshAt(&prev, d.settings, time.Now())
+	d.health = "starting"
+	d.healthMsg = "Применение предыдущих WARP-профилей"
+	d.checked = time.Now().UTC().Format(time.RFC3339)
+	log.Printf("WARP profiles restored from warp.json.prev")
+	d.publishLocked()
+	return nil
 }
 
 func (d *Daemon) ensureAutoSearchLocked() {
@@ -540,7 +652,15 @@ func (d *Daemon) snapshotLocked() Snapshot {
 
 func (d *Daemon) provisioningInfoLocked() ProvisionInfo {
 	if warpProfilesReady(d.warp) {
-		return ProvisionInfo{State: "ready"}
+		info := ProvisionInfo{State: "ready", RefreshPath: d.refreshPath, RefreshError: d.refreshErr}
+		if d.warp != nil {
+			info.IssuedAt = d.warp.IssuedAt
+			info.ExpiresAt = d.warp.ExpiresAt
+		}
+		if !d.refreshNext.IsZero() {
+			info.RefreshAt = d.refreshNext.UTC().Format(time.RFC3339)
+		}
+		return info
 	}
 	if d.provisioning {
 		return ProvisionInfo{State: "pending", Message: "Регистрация WARP-профилей"}
@@ -669,6 +789,7 @@ func (d *Daemon) Run(ctx context.Context) {
 			d.ensureAutoSearchLocked()
 			d.mu.Unlock()
 		}
+		d.checkRefreshRollback()
 		select {
 		case <-ctx.Done():
 			d.shutdown()
