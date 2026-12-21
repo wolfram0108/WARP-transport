@@ -559,6 +559,9 @@ func (d *Daemon) ensureAutoSearchLocked() {
 	if !d.enabled || d.health != "down" || d.probeAt == "" || len(d.state.Vless) == 0 {
 		return
 	}
+	if time.Now().Before(d.assignGraceUntil) {
+		return
+	}
 	if d.search != nil && d.search.Searching {
 		return
 	}
@@ -1411,6 +1414,30 @@ func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[s
 		d.logAvailability(role.name, role.slot, ok, delay)
 		if ok && delay > 0 {
 			d.updateChannelLatencyLocked(role.slot, delay)
+		}
+	}
+	if d.state.Primary == "" && d.state.Reserve != "" && d.slotOK[d.state.Reserve] {
+		reserve := d.state.Reserve
+		if id := d.firstWorkingID(reserve, d.state.Vless); id != "" && d.kernel.SlotReady(reserve) {
+			tag := outboundTag(id, reserve)
+			if err := selectorSet(ctx, d.settings, tag); err == nil {
+				d.state.Primary = reserve
+				d.state.Reserve = ""
+				d.activeID = id
+				d.activeTag = tag
+				d.health = "up"
+				d.healthMsg = ""
+				d.primaryFails = 0
+				d.reserveFail = 0
+				d.stateVersion++
+				if err := store.SaveState(d.state); err != nil {
+					log.Printf("save state: %v", err)
+				}
+				d.recordActionLocked("switch", fmt.Sprintf("Резерв %s переведён в основной", reserve))
+				d.writeHealthLocked()
+				d.publishLocked()
+				return
+			}
 		}
 	}
 	threshold := d.failThreshold()
