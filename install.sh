@@ -8,7 +8,7 @@ unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy
 GH_URL="${WARP_TRANSPORT_GITHUB_URL:-https://github.com}"
 GH_API_URL="${WARP_TRANSPORT_GITHUB_API_URL:-https://api.github.com}"
 REPO="${WARP_TRANSPORT_REPO:-${GH_URL}/wolfram0108/WARP-transport}"
-VERSION="1.2"
+VERSION="1.3"
 RELEASE_URL="${WARP_TRANSPORT_RELEASE_URL:-${REPO}/releases/download/v${VERSION}}"
 SB_REPO="${WARP_TRANSPORT_SINGBOX_REPO:-}"
 if [ -n "${WARP_TRANSPORT_AWG_REPOS:-}" ]; then
