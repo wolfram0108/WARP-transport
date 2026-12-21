@@ -63,7 +63,7 @@ func renderConfig(st *model.State, s store.Settings) ([]byte, error) {
 			map[string]any{
 				"type": "direct", "tag": "dns-in",
 				"listen": s.DNSListen, "listen_port": s.DNSListenPort,
-				"network": "udp", "override_address": "127.0.0.53", "override_port": 53,
+				"network": "udp", "override_address": s.DNSListen, "override_port": s.DNSListenPort,
 			},
 		},
 		"outbounds": outbounds,

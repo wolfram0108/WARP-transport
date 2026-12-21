@@ -32,12 +32,13 @@ const (
 	HistoryDir          = "/etc/warp-transport/history"
 	UIJSON              = "/etc/warp-transport/ui.json"
 	StateFile           = "/etc/warp-transport/state.json"
-	EndpointsSeed       = "/usr/share/warp-transport/endpoints"
 	ControlPlaneFile    = "/etc/warp-transport/control-plane.conf"
+	WatchdogFile        = "/etc/warp-transport/watchdog.json"
 )
 
 type Settings struct {
 	ProxyPort               int
+	PanelPort               int
 	DNSListen               string
 	DNSListenPort           int
 	CheckInterval           int
@@ -76,6 +77,25 @@ type Settings struct {
 	AmneziaH3               int
 	AmneziaH4               int
 	AmneziaI1               string
+	CFUserAgent             string
+	CFClientVersion         string
+	WarpScanPools           string
+	WarpScanPorts           string
+	WarpScanPortsExt        string
+	WarpScanSample          int
+	WarpScanParallel        int
+	WarpScanHandshakeSec    int
+	WarpScanCacheTTLSec     int
+	WarpScanMaxFull         int
+	WarpScanStopOK          int
+	WarpMasks               string
+	WatchdogMinutes         int
+	WatchdogAttempts        int
+	WatchdogKeysAfter       int
+	ColonyCheckMinutes      int
+	ColonyURL               string
+	SelfCheckMinutes        int
+	SelfCheckURL            string
 }
 
 func DefaultSettings() Settings {
@@ -128,7 +148,7 @@ func SaveSettings(s Settings) error {
 		return err
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "PROXY_PORT=%d\nDNS_LISTEN=%s\nDNS_PORT=%d\n", s.ProxyPort, s.DNSListen, s.DNSListenPort)
+	fmt.Fprintf(&b, "PROXY_PORT=%d\nPANEL_PORT=%d\nDNS_LISTEN=%s\nDNS_PORT=%d\n", s.ProxyPort, s.PanelPort, s.DNSListen, s.DNSListenPort)
 	fmt.Fprintf(&b, "CHECK_INTERVAL=%d\nCHECK_FAIL_THRESHOLD=%d\nMTU=%d\n", s.CheckInterval, s.FailThreshold, s.MTU)
 	fmt.Fprintf(&b, "LOG_MAX_BYTES=%d\nLOG_KEEP=%d\n", s.LogMaxBytes, s.LogKeep)
 	fmt.Fprintf(&b, "AVAIL_LOG_MAX_BYTES=%d\nAVAIL_LOG_KEEP=%d\n", s.AvailabilityMaxBytes, s.AvailabilityKeep)
@@ -141,6 +161,13 @@ func SaveSettings(s Settings) error {
 	fmt.Fprintf(&b, "PREF_A=%s\nPREF_B=%s\nROUTE_MARK_A=%d\nROUTE_MARK_B=%d\n", s.PrefA, s.PrefB, s.RouteMarkA, s.RouteMarkB)
 	fmt.Fprintf(&b, "AMNEZIA_JC=%d\nAMNEZIA_JMIN=%d\nAMNEZIA_JMAX=%d\n", s.AmneziaJC, s.AmneziaJmin, s.AmneziaJmax)
 	fmt.Fprintf(&b, "AMNEZIA_H1=%d\nAMNEZIA_H2=%d\nAMNEZIA_H3=%d\nAMNEZIA_H4=%d\nAMNEZIA_I1=%s\n", s.AmneziaH1, s.AmneziaH2, s.AmneziaH3, s.AmneziaH4, s.AmneziaI1)
+	fmt.Fprintf(&b, "CF_USER_AGENT=%s\nCF_CLIENT_VERSION=%s\n", s.CFUserAgent, s.CFClientVersion)
+	fmt.Fprintf(&b, "WARP_SCAN_POOLS=%s\nWARP_SCAN_PORTS=%s\nWARP_SCAN_PORTS_EXT=%s\n", s.WarpScanPools, s.WarpScanPorts, s.WarpScanPortsExt)
+	fmt.Fprintf(&b, "WARP_SCAN_SAMPLE=%d\nWARP_SCAN_PARALLEL=%d\nWARP_SCAN_HANDSHAKE_SECONDS=%d\nWARP_SCAN_CACHE_TTL_SECONDS=%d\nWARP_SCAN_MAX_FULL=%d\nWARP_SCAN_STOP_AFTER_OK=%d\n", s.WarpScanSample, s.WarpScanParallel, s.WarpScanHandshakeSec, s.WarpScanCacheTTLSec, s.WarpScanMaxFull, s.WarpScanStopOK)
+	fmt.Fprintf(&b, "WARP_MASKS=%s\n", s.WarpMasks)
+	fmt.Fprintf(&b, "WARP_WATCHDOG_MINUTES=%d\nWARP_WATCHDOG_ATTEMPTS=%d\nWARP_WATCHDOG_KEYS_AFTER=%d\n", s.WatchdogMinutes, s.WatchdogAttempts, s.WatchdogKeysAfter)
+	fmt.Fprintf(&b, "WARP_COLONY_CHECK_MINUTES=%d\nWARP_COLONY_URL=%s\n", s.ColonyCheckMinutes, s.ColonyURL)
+	fmt.Fprintf(&b, "WARP_SELFCHECK_MINUTES=%d\nWARP_SELFCHECK_URL=%s\n", s.SelfCheckMinutes, s.SelfCheckURL)
 	tmp := filepath.Join(Dir, "config.tmp")
 	if err := os.WriteFile(tmp, []byte(b.String()), 0644); err != nil {
 		return err
@@ -165,12 +192,17 @@ func PreflightEntries() []PreflightDependency {
 			continue
 		}
 		parts := strings.Split(line, "|")
-		if len(parts) < 4 {
+		if parts[0] != "https" {
 			continue
 		}
-		timeout, _ := strconv.Atoi(parts[3])
-		if timeout <= 0 {
-			timeout = 10
+		if len(parts) < 3 {
+			continue
+		}
+		timeout := 10
+		if len(parts) > 3 {
+			if n, err := strconv.Atoi(parts[3]); err == nil && n > 0 {
+				timeout = n
+			}
 		}
 		attempts := 1
 		if len(parts) > 4 {
@@ -218,6 +250,10 @@ func parseSettings(r io.Reader, s Settings) Settings {
 		case "PROXY_PORT":
 			if n > 0 && n < 65536 {
 				s.ProxyPort = n
+			}
+		case "PANEL_PORT":
+			if n > 0 && n < 65536 {
+				s.PanelPort = n
 			}
 		case "DNS_LISTEN":
 			if v != "" {
@@ -365,6 +401,76 @@ func parseSettings(r io.Reader, s Settings) Settings {
 			}
 		case "AMNEZIA_I1":
 			s.AmneziaI1 = v
+		case "CF_USER_AGENT":
+			if v != "" {
+				s.CFUserAgent = v
+			}
+		case "CF_CLIENT_VERSION":
+			if v != "" {
+				s.CFClientVersion = v
+			}
+		case "WARP_SCAN_POOLS":
+			if v != "" {
+				s.WarpScanPools = v
+			}
+		case "WARP_SCAN_PORTS":
+			if v != "" {
+				s.WarpScanPorts = v
+			}
+		case "WARP_SCAN_PORTS_EXT":
+			if v != "" {
+				s.WarpScanPortsExt = v
+			}
+		case "WARP_SCAN_SAMPLE":
+			if n >= 0 {
+				s.WarpScanSample = n
+			}
+		case "WARP_SCAN_PARALLEL":
+			if n > 0 {
+				s.WarpScanParallel = n
+			}
+		case "WARP_SCAN_HANDSHAKE_SECONDS":
+			if n > 0 {
+				s.WarpScanHandshakeSec = n
+			}
+		case "WARP_SCAN_CACHE_TTL_SECONDS":
+			if n >= 0 {
+				s.WarpScanCacheTTLSec = n
+			}
+		case "WARP_SCAN_MAX_FULL":
+			if n > 0 {
+				s.WarpScanMaxFull = n
+			}
+		case "WARP_SCAN_STOP_AFTER_OK":
+			if n > 0 {
+				s.WarpScanStopOK = n
+			}
+		case "WARP_MASKS":
+			s.WarpMasks = v
+		case "WARP_WATCHDOG_MINUTES":
+			if n >= 0 {
+				s.WatchdogMinutes = n
+			}
+		case "WARP_WATCHDOG_ATTEMPTS":
+			if n > 0 {
+				s.WatchdogAttempts = n
+			}
+		case "WARP_WATCHDOG_KEYS_AFTER":
+			if n >= 0 {
+				s.WatchdogKeysAfter = n
+			}
+		case "WARP_COLONY_CHECK_MINUTES":
+			if n >= 0 {
+				s.ColonyCheckMinutes = n
+			}
+		case "WARP_COLONY_URL":
+			s.ColonyURL = v
+		case "WARP_SELFCHECK_MINUTES":
+			if n >= 0 {
+				s.SelfCheckMinutes = n
+			}
+		case "WARP_SELFCHECK_URL":
+			s.SelfCheckURL = v
 		}
 	}
 	return s
@@ -532,11 +638,43 @@ func LoadChannels() map[string]model.ChannelResult {
 	return out
 }
 
+func LoadWatchdog() model.WatchState {
+	out := model.WatchState{Slots: map[string]model.WatchSlot{}}
+	b, err := os.ReadFile(WatchdogFile)
+	if err != nil {
+		return out
+	}
+	if json.Unmarshal(b, &out) != nil || out.Slots == nil {
+		out.Slots = map[string]model.WatchSlot{}
+	}
+	return out
+}
+
+func SaveWatchdog(st model.WatchState) error {
+	if st.Slots == nil {
+		st.Slots = map[string]model.WatchSlot{}
+	}
+	b, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+	return writeAtomic(WatchdogFile, b, 0600)
+}
+
 func SaveChannels(results []model.ChannelResult) error {
 	sorted := append([]model.ChannelResult(nil), results...)
 	sort.SliceStable(sorted, func(i, j int) bool {
 		if sorted[i].OK != sorted[j].OK {
 			return sorted[i].OK
+		}
+		if sorted[i].OK {
+			if sorted[i].LossPct != sorted[j].LossPct {
+				return sorted[i].LossPct < sorted[j].LossPct
+			}
+			if sorted[i].RTTms != sorted[j].RTTms {
+				return sorted[i].RTTms < sorted[j].RTTms
+			}
 		}
 		return sorted[i].SpeedMbps > sorted[j].SpeedMbps
 	})

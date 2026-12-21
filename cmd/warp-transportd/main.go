@@ -44,6 +44,10 @@ func main() {
 		return
 	}
 	settings := store.LoadSettings()
+	port := settings.PanelPort
+	if port <= 0 || port > 65535 {
+		log.Fatalf("некорректный PANEL_PORT: %d", port)
+	}
 	if rot, err := logutil.New(store.LogPath, settings.LogMaxBytes, settings.LogKeep); err == nil {
 		defer rot.Close()
 		logutil.SetDefault(rot)
@@ -59,7 +63,7 @@ func main() {
 	}
 	// Bind the control port before touching kernel interfaces: a second copy
 	// must fail here without tearing down the running instance.
-	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", engine.DefaultPort))
+	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
 	if err != nil {
 		log.Printf("http: %v", err)
 		os.Exit(1)
@@ -77,7 +81,7 @@ func main() {
 		close(engineDone)
 	}()
 	srv := &http.Server{
-		Addr:              fmt.Sprintf(":%d", engine.DefaultPort),
+		Addr:              fmt.Sprintf(":%d", port),
 		Handler:           server.New(d, webui.Handler()),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
@@ -87,7 +91,7 @@ func main() {
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
 	}()
-	log.Printf("warp-transportd %s listening on :%d", version, engine.DefaultPort)
+	log.Printf("warp-transportd %s listening on :%d", version, port)
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Printf("http: %v", err)
 		stop()

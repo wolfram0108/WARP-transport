@@ -81,18 +81,3 @@ func awgConf(w *WarpFile, slot, endpoint string) (string, error) {
 	b.WriteString("PersistentKeepalive = 25\n")
 	return b.String(), nil
 }
-
-func awgConfWithoutI1(conf string) (string, bool) {
-	lines := strings.Split(conf, "\n")
-	out := make([]string, 0, len(lines))
-	removed := false
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "I1 ") || strings.HasPrefix(trimmed, "I1=") {
-			removed = true
-			continue
-		}
-		out = append(out, line)
-	}
-	return strings.Join(out, "\n"), removed
-}

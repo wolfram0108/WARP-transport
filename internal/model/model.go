@@ -28,8 +28,22 @@ type ChannelResult struct {
 	LatencyMS  int     `json:"latency_ms"`
 	SpeedBytes float64 `json:"speed_bytes_s"`
 	SpeedMbps  float64 `json:"speed_mbps"`
+	LossPct    int     `json:"loss_pct,omitempty"`
+	RTTms      int     `json:"rtt_ms,omitempty"`
+	Torn       bool    `json:"torn,omitempty"`
+	Mask       string  `json:"mask,omitempty"`
 	Error      string  `json:"error,omitempty"`
 	Checked    string  `json:"checked"`
+}
+
+type WatchSlot struct {
+	Since int64 `json:"since"`
+	Tries int   `json:"tries"`
+	Last  int64 `json:"last"`
+}
+
+type WatchState struct {
+	Slots map[string]WatchSlot `json:"slots"`
 }
 
 type ChannelsFile struct {

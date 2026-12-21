@@ -90,15 +90,27 @@ def main():
 
     tmp = tempfile.mkdtemp(prefix="wt-release-judge-")
     try:
-        targets = [
-            ("x86_64", "amd64", ""),
-            ("mipsel_24kc", "mipsle", "softfloat"),
-            ("aarch64_cortex-a53", "arm64", ""),
-        ]
+        targets = []
+        for line in read("internal/store/preflight.conf").splitlines():
+            if not line.startswith("arch|"):
+                continue
+            parts = line.split("|")
+            if len(parts) < 2 or not parts[1]:
+                continue
+            extra = {}
+            if len(parts) > 2:
+                for item in parts[2].split():
+                    key, sep, value = item.partition("=")
+                    if sep and key and value:
+                        extra[key] = value
+            targets.append((parts[1], extra))
+        if not targets:
+            blockers.append("no architectures declared in internal/store/preflight.conf")
         built = {}
-        for arch, goarch, gomips in targets:
+        for arch, extra in targets:
             binary = os.path.join(tmp, "warp-transportd-" + arch)
-            env = {"CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": goarch, "GOMIPS": gomips}
+            env = {"CGO_ENABLED": "0", "GOOS": "linux"}
+            env.update(extra)
             code, out = run([
                 "go", "build", "-trimpath",
                 "-ldflags", "-s -w -X main.version=" + version,
@@ -115,7 +127,6 @@ def main():
                 "--version", version,
                 "--arch", arch,
                 "--out", outdir,
-                "--sing-box-binary", os.path.join(tmp, "no-sing-box"),
             ])
             ipk = os.path.join(outdir, "warp-transport_%s_%s.ipk" % (version, arch))
             if code != 0 or not os.path.isfile(ipk) or os.path.getsize(ipk) == 0:
@@ -123,7 +134,7 @@ def main():
 
         apk_tool = args.apk_tool or shutil.which("apk")
         if apk_tool:
-            for arch, _, _ in targets:
+            for arch, _ in targets:
                 binary = built.get(arch)
                 if not binary:
                     continue
@@ -146,25 +157,33 @@ def main():
         shutil.rmtree(tmp, ignore_errors=True)
 
     if args.ci and sha:
-        code, out = run([
-            "gh", "run", "list",
-            "--repo", "wolfram0108/WARP-transport",
-            "--commit", sha,
-            "--limit", "10",
-            "--json", "databaseId,workflowName,status,conclusion,headSha,event",
-        ])
-        try:
-            runs = json.loads(out) if code == 0 else []
-        except ValueError:
-            runs = []
-        if not any(
-            r.get("workflowName") == "Build packages"
-            and r.get("headSha") == sha
-            and r.get("status") == "completed"
-            and r.get("conclusion") == "success"
-            for r in runs
-        ):
-            blockers.append("no green GitHub Actions run found for the release commit")
+        if not shutil.which("gh"):
+            blockers.append("gh CLI not found for --ci check")
+        else:
+            repo = "wolfram0108/WARP-transport"
+            try:
+                repo = json.loads(read("release-judge.json")).get("repos", [repo])[0]
+            except (ValueError, IndexError):
+                pass
+            code, out = run([
+                "gh", "run", "list",
+                "--repo", repo,
+                "--commit", sha,
+                "--limit", "10",
+                "--json", "databaseId,workflowName,status,conclusion,headSha,event",
+            ])
+            try:
+                runs = json.loads(out) if code == 0 else []
+            except ValueError:
+                runs = []
+            if not any(
+                r.get("workflowName") == "Build packages"
+                and r.get("headSha") == sha
+                and r.get("status") == "completed"
+                and r.get("conclusion") == "success"
+                for r in runs
+            ):
+                blockers.append("no green GitHub Actions run found for the release commit")
 
     at = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     verdict = "PASS" if not blockers else "FAIL"

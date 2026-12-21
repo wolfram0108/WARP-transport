@@ -3,13 +3,13 @@
 'require fs';
 
 var SETTINGS = '/etc/warp-transport/ui.json';
-var DEFAULT_PORT = 8090;
 
 function panelPort() {
 	return fs.read(SETTINGS).then(function (body) {
 		var data = JSON.parse(body);
-		return (data && data.port) || DEFAULT_PORT;
-	}).catch(function () { return DEFAULT_PORT; });
+		if (!data || !data.port) throw new Error('port is not configured');
+		return data.port;
+	});
 }
 
 function applyTheme(panel) {
@@ -36,6 +36,8 @@ return view.extend({
 				panel.replaceChildren(E('p', {}, _('WARP-транспорт не отвечает на %s').format(base)));
 			});
 			document.head.appendChild(s);
+		}).catch(function () {
+			panel.replaceChildren(E('p', {}, _('WARP-транспорт: порт панели не настроен')));
 		});
 		return panel;
 	},

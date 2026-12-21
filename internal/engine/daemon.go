@@ -25,8 +25,6 @@ import (
 	"warp-transport/internal/store"
 )
 
-const DefaultPort = 8090
-
 type TransportInfo struct {
 	State     string `json:"state"`
 	Checked   string `json:"checked"`
@@ -105,6 +103,11 @@ type Snapshot struct {
 	Warp         WarpInfo       `json:"warp"`
 	Vless        []VlessInfo    `json:"vless"`
 	Connection   ConnectionInfo `json:"connection"`
+	HistoryRev   uint64         `json:"history_rev"`
+	Watchdog     WatchdogInfo   `json:"watchdog"`
+	Paths        []PathInfo     `json:"paths,omitempty"`
+	SelfCheck    SelfCheckInfo  `json:"selfcheck"`
+	Actions      []ActionRecord `json:"actions,omitempty"`
 }
 
 type childProc struct {
@@ -130,14 +133,15 @@ type Daemon struct {
 	mu   sync.Mutex
 	opMu sync.Mutex
 
-	state     *model.State
-	settings  store.Settings
-	history   *history.Store
-	warp      *WarpFile
-	endpoints []string
-	channels  map[string]model.ChannelResult
-	enabled   bool
-	autostart bool
+	state      *model.State
+	settings   store.Settings
+	history    *history.Store
+	historyRev uint64
+	warp       *WarpFile
+	endpoints  []string
+	channels   map[string]model.ChannelResult
+	enabled    bool
+	autostart  bool
 
 	probes       map[string]map[string]bool
 	probeAt      string
@@ -185,8 +189,22 @@ type Daemon struct {
 	refreshPath        string
 	refreshPrevPath    string
 	autoSearchNext     time.Time
+	assignGraceUntil   time.Time
 	warpPrev           *WarpFile
 	refreshVerifyUntil time.Time
+
+	watchdog      model.WatchState
+	watchdogNext  time.Time
+	watchdogLast  time.Time
+	watchdogLog   []ActionRecord
+	watchdogNote  string
+	actions       []ActionRecord
+	colony        map[string]PathInfo
+	colonyNext    time.Time
+	colonyBusy    bool
+	selfCheck     SelfCheckInfo
+	selfCheckNext time.Time
+	selfBusy      bool
 }
 
 func New(appVersion string) (*Daemon, error) {
@@ -226,7 +244,7 @@ func New(appVersion string) (*Daemon, error) {
 	d := &Daemon{
 		appVersion: appVersion,
 		state:      st, settings: settings, warp: warp,
-		endpoints: endpoints, channels: map[string]model.ChannelResult{},
+		endpoints: endpoints, channels: store.LoadChannels(),
 		probes: map[string]map[string]bool{}, slotOK: map[string]bool{},
 		telemetryTried: map[string]time.Time{},
 		health:         "starting", healthMsg: "Запуск транспорта",
@@ -237,6 +255,7 @@ func New(appVersion string) (*Daemon, error) {
 		provisionCh: make(chan provisionResult, 1),
 		refreshCh:   make(chan provisionResult, 1),
 		refreshNext: refreshNext,
+		watchdog:    store.LoadWatchdog(), actions: loadActions(), colony: map[string]PathInfo{},
 	}
 	h, herr := history.New(store.HistoryDir)
 	if herr != nil {
@@ -244,7 +263,9 @@ func New(appVersion string) (*Daemon, error) {
 	}
 	d.history = h
 	d.seedHistory()
-	_ = store.EnsureUIJSON(DefaultPort)
+	if err := store.EnsureUIJSON(settings.PanelPort); err != nil {
+		log.Printf("ui.json: %v", err)
+	}
 	return d, nil
 }
 
@@ -665,6 +686,11 @@ func (d *Daemon) snapshotLocked() Snapshot {
 			CanRestore: warpPrevAvailable(),
 		},
 		Vless: []VlessInfo{}, Connection: d.connectionLocked(),
+		HistoryRev: d.historyRev,
+		Watchdog:   d.watchdogInfoLocked(),
+		Paths:      d.pathsLocked(),
+		SelfCheck:  d.selfCheck,
+		Actions:    append([]ActionRecord(nil), d.actions...),
 	}
 	if d.search != nil {
 		s.Warp.Searching = d.search.Searching
@@ -806,7 +832,6 @@ func (d *Daemon) Run(ctx context.Context) {
 		d.kernel.ArmSlot(slot)
 	}
 	d.mu.Lock()
-	d.resetTelemetryLocked()
 	d.ifaceUp = map[string]bool{}
 	d.ifaceEndpoint = map[string]string{}
 	d.health = "starting"
@@ -845,6 +870,8 @@ func (d *Daemon) Run(ctx context.Context) {
 			d.mu.Lock()
 			d.ensureAutoSearchLocked()
 			d.mu.Unlock()
+			d.maybeWatchdog(ctx)
+			d.maybePeriodicChecks(ctx)
 		}
 		d.checkRefreshRollback()
 		select {
@@ -1343,6 +1370,7 @@ func (d *Daemon) logAvailability(role, slot string, ok bool, delayMS int) {
 	if d.history != nil {
 		if ep := d.state.Slots[slot].Endpoint; ep != "" {
 			d.history.Add(at, ep, ok, delayMS)
+			d.historyRev++
 		}
 	}
 }
@@ -1358,6 +1386,7 @@ func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[s
 		}
 	}
 	d.probeAt = time.Now().UTC().Format(time.RFC3339)
+	grace := time.Now().Before(d.assignGraceUntil)
 	d.checked = d.probeAt
 	d.slotOK = map[string]bool{"a": false, "b": false}
 	for _, slot := range []string{"a", "b"} {
@@ -1405,7 +1434,7 @@ func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[s
 	primary := d.state.Primary
 	if d.slotOK[primary] {
 		d.primaryFails = 0
-	} else {
+	} else if !grace {
 		d.primaryFails++
 	}
 	activeID, tag, healthy := d.pickActiveLocked(primary, d.state.Vless, results)
@@ -1416,6 +1445,7 @@ func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[s
 		} else {
 			if d.activeTag != tag {
 				log.Printf("active switched %s -> %s", d.activeTag, tag)
+				d.recordActionLocked("switch", fmt.Sprintf("Активный выход переключён на %s", tag))
 			}
 			d.activeID = activeID
 			d.activeTag = tag
@@ -1429,6 +1459,8 @@ func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[s
 		}
 		if reserve := d.state.Reserve; reserve != "" {
 			if d.slotOK[reserve] {
+				d.reserveFail = 0
+			} else if grace {
 				d.reserveFail = 0
 			} else {
 				d.reserveFail++
@@ -1555,6 +1587,7 @@ func (d *Daemon) promoteReserveLocked(ctx context.Context, reason string) error 
 	d.recoverCount = 0
 	d.writeHealthLocked()
 	log.Printf("WARP roles: primary %s -> %s, slot %s cleared (%s)", oldP, newP, oldP, reason)
+	d.recordActionLocked("switch", fmt.Sprintf("WARP: основной канал %s → %s (%s)", oldP, newP, reason))
 	d.startSearchLocked(oldP, reason)
 	return nil
 }
@@ -1714,6 +1747,14 @@ func sortChannelResults(results []model.ChannelResult) []model.ChannelResult {
 		if sorted[i].OK != sorted[j].OK {
 			return sorted[i].OK
 		}
+		if sorted[i].OK {
+			if sorted[i].LossPct != sorted[j].LossPct {
+				return sorted[i].LossPct < sorted[j].LossPct
+			}
+			if sorted[i].RTTms != sorted[j].RTTms {
+				return sorted[i].RTTms < sorted[j].RTTms
+			}
+		}
 		return sorted[i].SpeedMbps > sorted[j].SpeedMbps
 	})
 	for i := range sorted {
@@ -1751,28 +1792,24 @@ func (d *Daemon) runSearch(ctx context.Context, gen int, targetSlot, reason stri
 		d.mu.Unlock()
 		return
 	}
-	if warp == nil || len(endpoints) == 0 {
+	if warp == nil || (len(endpoints) == 0 && len(scanPrefixes(d.settings.WarpScanPools)) == 0) {
 		d.mu.Lock()
 		d.finishSearchLocked(gen, "Нет списка WARP-эндпоинтов для поиска")
 		d.mu.Unlock()
 		return
 	}
-	var results []model.ChannelResult
-	for i, ep := range endpoints {
-		if ctx.Err() != nil {
-			return
-		}
-		d.updateSearchProgress(gen, i, len(endpoints), ep, "Проверяем кандидатов")
-		res := measureEndpoint(ctx, warp, ep, v, d.settings)
-		if ctx.Err() != nil {
-			return
-		}
-		results = append(results, res)
-		log.Printf("search %d/%d %s ok=%v speed=%.2f Mbps latency=%d ms error=%s", i+1, len(endpoints), ep, res.OK, res.SpeedMbps, res.LatencyMS, res.Error)
-		d.updateSearchProgress(gen, i+1, len(endpoints), ep, "Проверяем кандидатов")
-	}
+	results := d.reconScan(ctx, gen, v, warp, endpoints)
 	if ctx.Err() != nil {
 		return
+	}
+	if len(results) == 0 {
+		d.mu.Lock()
+		d.finishSearchLocked(gen, "Нет проверенных кандидатов")
+		d.mu.Unlock()
+		return
+	}
+	for _, res := range results {
+		log.Printf("search %s ok=%v speed=%.2f Mbps latency=%d ms loss=%d rtt=%d torn=%v mask=%s error=%s", res.Endpoint, res.OK, res.SpeedMbps, res.LatencyMS, res.LossPct, res.RTTms, res.Torn, res.Mask, res.Error)
 	}
 	sorted := sortChannelResults(results)
 	d.mu.Lock()
@@ -1822,6 +1859,9 @@ func (d *Daemon) runSearch(ctx context.Context, gen int, targetSlot, reason stri
 		}
 	}
 	d.state.Slots[slot] = model.SlotState{Endpoint: candidate}
+	d.assignGraceUntil = time.Now().Add(15 * time.Second)
+	d.reserveFail = 0
+	d.primaryFails = 0
 	if d.state.Primary == "" {
 		d.state.Primary = slot
 		d.state.Reserve = ""
@@ -1855,6 +1895,9 @@ func (d *Daemon) runSearch(ctx context.Context, gen int, targetSlot, reason stri
 	delete(d.channels, candidate)
 	delete(d.telemetryTried, candidate)
 	log.Printf("search complete: %s assigned to slot %s", candidate, slot)
+	d.recordActionLocked("search", fmt.Sprintf("Найден рабочий эндпоинт %s для слота %s", candidate, slot))
+	d.selfCheckNext = time.Time{}
+	d.colonyNext = time.Time{}
 	d.publishLocked()
 	d.signalWake()
 }

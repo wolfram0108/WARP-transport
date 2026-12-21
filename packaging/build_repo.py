@@ -98,34 +98,6 @@ def read_control(path):
     return ct.extractfile(name).read().decode("utf-8", "replace").strip()
 
 
-def build_singbox_pkg(outdir, binary_path, version, arch):
-    binary = read(binary_path)
-    data_tgz = tar_gz([("usr/bin/sing-box", binary, 0o755)])
-    control = f"""Package: sing-box-extended
-Version: {version}
-Depends: libc
-Provides: sing-box
-Conflicts: sing-box
-Replaces: sing-box
-Source: local
-Section: net
-Architecture: {arch}
-Installed-Size: {max(1, len(binary) // 1024)}
-Maintainer: wolfram0108
-Description: sing-box-extended с поддержкой AmneziaWG для WARP-транспорта.
-"""
-    control_tgz = tar_gz([("control", control.encode("utf-8"), 0o644)])
-    ipk = tar_gz([
-        ("debian-binary", b"2.0\n", 0o644),
-        ("control.tar.gz", control_tgz, 0o644),
-        ("data.tar.gz", data_tgz, 0o644),
-    ])
-    filename = f"sing-box-extended_{version}_{arch}.ipk"
-    with open(os.path.join(outdir, filename), "wb") as f:
-        f.write(ipk)
-    return filename
-
-
 def write_index(outdir):
     entries = []
     for path in sorted(glob.glob(os.path.join(outdir, "*.ipk"))):
@@ -150,7 +122,6 @@ def warp_data_files(binary_path):
     return [
         ("usr/bin/warp-transportd", binary, 0o755),
         ("etc/init.d/warp-transport", read(os.path.join(ROOT, "router", "warp-transport.init")), 0o755),
-        ("usr/share/warp-transport/endpoints", read(os.path.join(ROOT, "router", "endpoints")), 0o644),
         ("usr/share/luci/menu.d/luci-app-warp-transport.json", read(os.path.join(ROOT, "luci", "menu.json")), 0o644),
         ("usr/share/rpcd/acl.d/luci-app-warp-transport.json", read(os.path.join(ROOT, "luci", "acl.json")), 0o644),
         ("www/luci-static/resources/view/warp-transport/main.js", read(os.path.join(ROOT, "luci", "main.js")), 0o644),
@@ -205,12 +176,10 @@ def build_apk(outdir, data_files, version, arch, apk_tool):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--binary", required=True)
-    ap.add_argument("--version", default="0.2.0")
-    ap.add_argument("--arch", default="mipsel_24kc")
+    ap.add_argument("--version", required=True)
+    ap.add_argument("--arch", required=True)
     ap.add_argument("--format", choices=("ipk", "apk"), default="ipk")
     ap.add_argument("--out", default=None)
-    ap.add_argument("--sing-box-binary", default=os.path.join(ROOT, "build", "sing-box-mipsel"))
-    ap.add_argument("--sing-box-version", default="1.13.18-extended-2.6.5")
     ap.add_argument("--apk-tool", default="apk")
     args = ap.parse_args()
     if args.out is None:
@@ -226,8 +195,6 @@ def main():
         return
     for stale in glob.glob(os.path.join(args.out, "warp-transport_*.ipk")):
         os.remove(stale)
-    if os.path.isfile(args.sing_box_binary):
-        build_singbox_pkg(args.out, args.sing_box_binary, args.sing_box_version, args.arch)
     installed_size = max(1, sum(len(x[1]) for x in data_files) // 1024)
     control = f"""Package: warp-transport
 Version: {args.version}

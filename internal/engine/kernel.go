@@ -179,7 +179,9 @@ func (k *Kernel) SetupSlot(slot, endpoint string) error {
 	if err := os.WriteFile(confPath, []byte(conf), 0600); err != nil {
 		return err
 	}
-	_ = os.Chmod(confPath, 0600)
+	if err := os.Chmod(confPath, 0600); err != nil {
+		return fmt.Errorf("права на %s: %v", confPath, err)
+	}
 	sess := k.warp.Sessions[slot]
 	if len(sess.Address) < 1 {
 		return fmt.Errorf("в профиле %s нет адреса", slot)
@@ -189,7 +191,9 @@ func (k *Kernel) SetupSlot(slot, endpoint string) error {
 	if i := strings.Index(addr4src, "/"); i >= 0 {
 		addr4src = addr4src[:i]
 	}
-	_, _ = command("modprobe", "amneziawg")
+	if out, err := command("modprobe", "amneziawg"); err != nil {
+		return fmt.Errorf("загрузка модуля amneziawg: %v (%s)", err, out)
+	}
 	awg, err := k.awgBin()
 	if err != nil {
 		return err
@@ -205,23 +209,15 @@ func (k *Kernel) SetupSlot(slot, endpoint string) error {
 		return fail("назначение IPv4 на "+iface, err, out)
 	}
 	if len(sess.Address) > 1 {
-		_, _ = k.ip("-6", "addr", "add", sess.Address[1], "dev", iface)
+		if out, err := k.ip("-6", "addr", "add", sess.Address[1], "dev", iface); err != nil {
+			return fail("назначение IPv6 на "+iface, err, out)
+		}
 	}
 	if out, err := k.ip("link", "set", "dev", iface, "mtu", fmt.Sprintf("%d", k.warp.MTU), "up"); err != nil {
 		return fail("подъём "+iface, err, out)
 	}
 	if out, err := command(awg, "setconf", iface, confPath); err != nil {
-		compat, removed := awgConfWithoutI1(conf)
-		if !removed {
-			return fail("настройка "+iface, err, out)
-		}
-		if werr := os.WriteFile(confPath, []byte(compat), 0600); werr != nil {
-			return fail("настройка "+iface, werr, out)
-		}
-		if out2, err2 := command(awg, "setconf", iface, confPath); err2 != nil {
-			return fail("настройка "+iface, err2, out2)
-		}
-		log.Printf("amneziawg: установленная версия не поддерживает I1, интерфейс %s настроен без I1", iface)
+		return fail("настройка "+iface+": установленный amneziawg-tools не поддерживает I1 или отклонил конфигурацию", err, out)
 	}
 	if out, err := k.ip("route", "replace", "default", "dev", iface, "src", addr4src, "metric", "100", "table", table); err != nil {
 		return fail("маршрут "+table, err, out)

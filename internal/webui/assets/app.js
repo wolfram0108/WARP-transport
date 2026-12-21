@@ -907,6 +907,7 @@
       if (!current) return;
       const w = current.warp || {};
       const tr = current.transport || {};
+      const rev = current.history_rev || 0;
       for (const kind of ['primary', 'reserve']) {
         const h = cardHistory[kind];
         const ch = w[kind];
@@ -918,15 +919,13 @@
           h.sig = '';
           continue;
         }
-        const sig = [ep, h.range, ch.state || '', tr.enabled ? '1' : '0', tr.state || ''].join('|');
+        const sig = [ep, h.range, ch.state || '', tr.enabled ? '1' : '0', tr.state || '', rev].join('|');
         if (sig === h.sig) continue;
         h.sig = sig;
         const key = ep + '|' + h.range;
         if (historyCache.has(key)) {
           h.data = historyCache.get(key);
           h.error = '';
-          h.loading = false;
-          continue;
         }
         loadCardHistory(kind, ep, h.range, key);
       }

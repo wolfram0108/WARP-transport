@@ -49,16 +49,13 @@ type cfResponse struct {
 }
 
 func ensureBaseFiles() {
-	_ = os.MkdirAll(store.Dir, 0700)
-	if _, err := os.Stat(filepath.Join(store.Dir, "endpoints")); os.IsNotExist(err) {
-		if seed, err := os.ReadFile(store.EndpointsSeed); err == nil {
-			_ = os.WriteFile(filepath.Join(store.Dir, "endpoints"), seed, 0644)
-		} else {
-			log.Printf("список эндпоинтов не найден: %s", store.EndpointsSeed)
-		}
+	if err := os.MkdirAll(store.Dir, 0700); err != nil {
+		log.Printf("каталог %s: %v", store.Dir, err)
 	}
 	if _, err := os.Stat(filepath.Join(store.Dir, "config")); os.IsNotExist(err) {
-		_ = os.WriteFile(filepath.Join(store.Dir, "config"), []byte(store.DefaultsConfig()), 0644)
+		if err := os.WriteFile(filepath.Join(store.Dir, "config"), []byte(store.DefaultsConfig()), 0644); err != nil {
+			log.Printf("конфигурация по умолчанию: %v", err)
+		}
 	}
 }
 
@@ -81,7 +78,11 @@ func newWarpRegistrationClientFor(proxyPort int) *http.Client {
 
 func newWarpRegistrationClient() *http.Client { return newWarpRegistrationClientFor(0) }
 
-func registerWarpSessionWith(client *http.Client, endpoint string) (WarpSession, error) {
+func registerWarpSessionWith(client *http.Client, endpoint string, opts ...store.Settings) (WarpSession, error) {
+	s := store.DefaultSettings()
+	if len(opts) > 0 {
+		s = opts[0]
+	}
 	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		return WarpSession{}, err
@@ -98,8 +99,8 @@ func registerWarpSessionWith(client *http.Client, endpoint string) (WarpSession,
 	if err != nil {
 		return WarpSession{}, err
 	}
-	req.Header.Set("User-Agent", "1.1.1.1/6.38.9-5641 (Android 16.0.0)")
-	req.Header.Set("CF-Client-Version", "a-6.38.9-5641")
+	req.Header.Set("User-Agent", s.CFUserAgent)
+	req.Header.Set("CF-Client-Version", s.CFClientVersion)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
@@ -130,12 +131,16 @@ func registerWarpSessionWith(client *http.Client, endpoint string) (WarpSession,
 	}, nil
 }
 
-func registerWarpSession(endpoints []string, proxyPort int) (WarpSession, error) {
+func registerWarpSession(endpoints []string, proxyPort int, opts ...store.Settings) (WarpSession, error) {
+	s := store.DefaultSettings()
+	if len(opts) > 0 {
+		s = opts[0]
+	}
 	client := newWarpRegistrationClientFor(proxyPort)
 	defer client.CloseIdleConnections()
 	var lastErr error
 	for _, endpoint := range endpoints {
-		session, err := registerWarpSessionWith(client, endpoint)
+		session, err := registerWarpSessionWith(client, endpoint, s)
 		if err == nil {
 			return session, nil
 		}
@@ -228,7 +233,7 @@ func registerWarpProfiles(s store.Settings, proxyPort int) (map[string]WarpSessi
 			var session WarpSession
 			var err error
 			for attempt := 1; attempt <= attempts; attempt++ {
-				session, err = registerWarpSession(s.ProvisionURLs, proxyPort)
+				session, err = registerWarpSession(s.ProvisionURLs, proxyPort, s)
 				if err == nil || isTimeoutError(err) {
 					break
 				}

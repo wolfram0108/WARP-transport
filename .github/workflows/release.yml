@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+env:
+  OPENWRT_SDK_VERSION: "25.12.6"
+  OPENWRT_SDK_GCC: "14.3.0"
+  OPENWRT_SDK_APK_TOOLS: "3.0.5"
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -81,14 +86,13 @@ jobs:
             --binary "build/${{ matrix.binary }}" \
             --version "${VERSION}" \
             --arch "${{ matrix.arch }}" \
-            --out build/assets \
-            --sing-box-binary build/no-sing-box
+            --out build/assets
 
       - name: Cache OpenWrt apk tool
         uses: actions/cache@v6
         with:
           path: ~/.cache/wt-sdk
-          key: openwrt-sdk-25.12.6-apk-tools-3.0.5
+          key: openwrt-sdk-${{ env.OPENWRT_SDK_VERSION }}-apk-tools-${{ env.OPENWRT_SDK_APK_TOOLS }}
 
       - name: Prepare OpenWrt apk tool
         shell: bash
@@ -99,8 +103,8 @@ jobs:
             "${dest}/staging_dir/host/bin/apk" --version
             exit 0
           fi
-          sdk="openwrt-sdk-25.12.6-x86-64_gcc-14.3.0_musl.Linux-x86_64"
-          url="https://downloads.openwrt.org/releases/25.12.6/targets/x86/64/${sdk}.tar.zst"
+          sdk="openwrt-sdk-${OPENWRT_SDK_VERSION}-x86-64_gcc-${OPENWRT_SDK_GCC}_musl.Linux_x86_64"
+          url="https://downloads.openwrt.org/releases/${OPENWRT_SDK_VERSION}/targets/x86/64/${sdk}.tar.zst"
           tmp="$(mktemp -d)"
           trap 'rm -rf "${tmp}"' EXIT
           curl -fsSL --retry 3 -o "${tmp}/sdk.tar.zst" "${url}"
