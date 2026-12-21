@@ -218,7 +218,6 @@
       'footer.panel': 'Панель управления WARP-транспортом',
       'power.degraded': 'деградация',
       'power.down': 'не работает',
-      'unit.mbps': 'Мбит/с',
       'warp.subtitle.degraded': 'Транспорт работает с перебоями. Подробности ниже.',
       'warp.subtitle.down': 'Транспорт не передаёт трафик. Проверьте состояние профилей WARP.',
       'warp.subtitle.pending': 'Идёт регистрация профилей WARP.',
@@ -230,7 +229,6 @@
       'transport.banner.degraded.title': 'Транспорт работает с перебоями',
       'transport.banner.down.title': 'Транспорт не работает',
       'stat.down': 'не отвечает',
-      'channel.speed': 'Скорость канала',
       'channel.latency': 'Задержка сейчас',
       'profiles.title': 'Профили WARP',
       'profiles.state.ready': 'Готовы',
@@ -531,7 +529,6 @@
       'footer.panel': 'WARP Transport control panel',
       'power.degraded': 'degraded',
       'power.down': 'down',
-      'unit.mbps': 'Mbps',
       'warp.subtitle.degraded': 'The transport is degraded. Details are shown below.',
       'warp.subtitle.down': 'The transport is not passing traffic. Check the WARP profiles.',
       'warp.subtitle.pending': 'WARP profiles are being registered.',
@@ -543,7 +540,6 @@
       'transport.banner.degraded.title': 'Transport is degraded',
       'transport.banner.down.title': 'Transport is down',
       'stat.down': 'not responding',
-      'channel.speed': 'Channel speed',
       'channel.latency': 'Current latency',
       'profiles.title': 'WARP profiles',
       'profiles.state.ready': 'Ready',
@@ -789,11 +785,6 @@
       if (!h) return '';
       if (!p) return h;
       return (h.includes(':') && !h.startsWith('[') ? '[' + h + ']' : h) + ':' + p;
-    }
-    function fmtSpeed(value) {
-      if (value == null || !isFinite(Number(value))) return '<span class="speed-value is-missing">' + esc(t('common.dash')) + '</span>';
-      const text = new Intl.NumberFormat(locale(), { maximumFractionDigits: 1 }).format(Number(value));
-      return '<span class="speed-value">' + esc(text) + '<span class="unit">' + esc(t('unit.mbps')) + '</span></span>';
     }
     function fmtLatency(value) {
       if (value == null || !isFinite(Number(value))) return '<span class="speed-value is-missing">' + esc(t('common.dash')) + '</span>';
@@ -1329,10 +1320,6 @@
             <div class="uptime-block">
               <div class="metric-label">${esc(t('graph.uptime'))}</div>
               <div class="uptime-value">${esc(uptime)}</div>
-            </div>
-            <div class="speed-block">
-              <div class="metric-label">${esc(t('channel.speed'))}</div>
-              ${fmtSpeed(ch.speed_mbps)}
             </div>
             <div class="latency-block">
               <div class="metric-label">${esc(t('channel.latency'))}</div>
