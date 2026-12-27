@@ -182,6 +182,16 @@ func (o *Orchestrator) UpdateSettings(p SettingsPayload) error {
 		old.DNSUpstream != next.DNSUpstream || old.DNSUpstreamPort != next.DNSUpstreamPort {
 		o.restartLocalDNS()
 	}
+	profileParamsChanged := old.MTU != next.MTU || old.AmneziaJC != next.AmneziaJC ||
+		old.AmneziaJmin != next.AmneziaJmin || old.AmneziaJmax != next.AmneziaJmax ||
+		old.AmneziaH1 != next.AmneziaH1 || old.AmneziaH2 != next.AmneziaH2 ||
+		old.AmneziaH3 != next.AmneziaH3 || old.AmneziaH4 != next.AmneziaH4 ||
+		old.AmneziaI1 != next.AmneziaI1
+	if profileParamsChanged {
+		// MTU and AmneziaWG obfuscation are immutable parts of a profile:
+		// apply saved changes by registering new profiles and rotating slots.
+		o.post(core.EvCmdRefreshProfiles{At: time.Now().UTC()})
+	}
 	return nil
 }
 
