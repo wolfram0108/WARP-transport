@@ -115,7 +115,7 @@ verify_with_sums() {
   _f="$1"; _sums="$2"; _name="${3:-$(basename "$1")}"
   [ -f "$_f" ] || return 1
   [ -f "$_sums" ] || return 2
-  _want="$(awk -v n="$_name" '$2==n || $2=="*"n {print tolower($1); exit}' "$_sums")"
+  _want="$(tr -d '\r' < "$_sums" | awk -v n="$_name" '$2==n || $2=="*"n {print tolower($1); exit}')"
   [ -n "$_want" ] || return 3
   _got="$(sha_of "$_f")"
   [ "$_want" = "$_got" ] || return 4
@@ -299,7 +299,7 @@ pkg_needed_by_others() {
     _out="$(opkg whatdepends "$_p" 2>/dev/null | sed -n '/depends on/,$p' | grep -v -E 'depends on|Root set|^[[:space:]]*$' | grep -v "^[[:space:]]*$_p " | head -n1)"
     [ -n "$_out" ]
   else
-    [ -n "$(apk info -R "$_p" 2>/dev/null | sed 1d | grep -v "^$_p" | head -n1)" ]
+    [ -n "$(apk info -r "$_p" 2>/dev/null | sed 1d | grep -v -E '^[[:space:]]*$' | head -n1)" ]
   fi
 }
 
@@ -314,28 +314,32 @@ remove_all() {
     rm -f /usr/bin/meow && ok_msg "установленный установщиком бинарник /usr/bin/meow удалён"
   fi
   if [ -f "$STATE/packages" ]; then
-    # Reverse install order so dependents (tools) are removed before their
-    # kernel module dependency.
-    awk '{a[NR]=$0} END {for (i=NR; i>0; i--) print a[i]}' "$STATE/packages" | while read -r _p; do
-      [ -n "$_p" ] || continue
-      case "$_p" in
-        warp-transport) continue ;;
-        kmod-amneziawg|amneziawg-tools)
-          if pkg_installed podkop || pkg_installed luci-proto-amneziawg; then skip_msg "$_p оставлен: используется podkop/AmneziaWG"; continue; fi ;;
-      esac
-      if ! pkg_installed "$_p"; then continue; fi
-      if pkg_needed_by_others "$_p"; then skip_msg "$_p оставлен: нужен другим пакетам"; continue; fi
-      if pkg_del "$_p"; then ok_msg "$_p (установлен установщиком) удалён"; else echo "$_p" >> "$TMP/remove-retry"; fi
-    done
-    if [ -f "$TMP/remove-retry" ]; then
-      sleep 1
+    awk '{a[NR]=$0} END {for (i=NR; i>0; i--) print a[i]}' "$STATE/packages" > "$TMP/remove-list"
+    # Up to three passes: removing a dependent package can unblock a package
+    # that was still needed on the previous pass (e.g. ip-full after tools).
+    _pass=1
+    while [ "$_pass" -le 3 ] && [ -s "$TMP/remove-list" ]; do
+      : > "$TMP/next-list"
       while read -r _p; do
         [ -n "$_p" ] || continue
+        case "$_p" in
+          kmod-amneziawg|amneziawg-tools)
+            if pkg_installed podkop || pkg_installed luci-proto-amneziawg; then skip_msg "$_p оставлен: используется podkop/AmneziaWG"; continue; fi ;;
+        esac
         if ! pkg_installed "$_p"; then continue; fi
-        if pkg_needed_by_others "$_p"; then skip_msg "$_p оставлен: нужен другим пакетам"; continue; fi
-        if pkg_del "$_p"; then ok_msg "$_p (установлен установщиком) удалён (повтор)"; else fail_msg "не удалось удалить $_p"; touch "$TMP/remove-failed"; fi
-      done < "$TMP/remove-retry"
-    fi
+        if pkg_needed_by_others "$_p"; then echo "$_p" >> "$TMP/next-list"; continue; fi
+        if pkg_del "$_p"; then ok_msg "$_p (установлен установщиком) удалён"; else echo "$_p" >> "$TMP/next-list"; fi
+      done < "$TMP/remove-list"
+      mv "$TMP/next-list" "$TMP/remove-list"
+      [ -s "$TMP/remove-list" ] && sleep 1
+      _pass=$((_pass + 1))
+    done
+    while read -r _p; do
+      [ -n "$_p" ] || continue
+      if ! pkg_installed "$_p"; then continue; fi
+      if pkg_needed_by_others "$_p"; then skip_msg "$_p оставлен: нужен другим пакетам"; continue; fi
+      fail_msg "не удалось удалить $_p"; touch "$TMP/remove-failed"
+    done < "$TMP/remove-list"
   fi
   # shellcheck disable=SC2094
   [ -f "$TMP/remove-failed" ] && _failed=1
