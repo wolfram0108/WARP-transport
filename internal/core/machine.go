@@ -1072,7 +1072,6 @@ func (m *Machine) onVlessObserved(e EvVlessObserved, effects *[]Effect) {
 	sl.VReason = e.Reason
 	if e.OK && m.params.VMaxLatencyMS > 0 && e.LatencyMS > m.params.VMaxLatencyMS {
 		sl.VReason = reasonVSlow
-		e.OK = false
 		e.Reason = reasonVSlow
 	}
 	// Journal and transitions must reflect the effective result after quality filtering.
@@ -1120,17 +1119,13 @@ func (m *Machine) onVlessObserved(e EvVlessObserved, effects *[]Effect) {
 		sl.VReason = e.Reason
 		if sl.VFails >= m.params.FailThresholdV {
 			sl.V = domain.CheckFail
-			failReason := reasonVlessUnreachable
-			if e.Reason == reasonVSlow {
-				failReason = reasonVSlow
-			}
 			switch sl.State {
 			case domain.StateVerifyingV, domain.StateWarpReady:
-				m.serviceFailure(e.Slot, failReason, "v", effects)
+				m.serviceFailure(e.Slot, reasonVlessUnreachable, "v", effects)
 			case domain.StateStandby:
-				m.serviceFailure(e.Slot, failReason, "v", effects)
+				m.serviceFailure(e.Slot, reasonVlessUnreachable, "v", effects)
 			case domain.StateActive, domain.StateActivating:
-				m.handleActiveFailure(e.Slot, failReason, effects)
+				m.handleActiveFailure(e.Slot, reasonVlessUnreachable, effects)
 			}
 		} else {
 			m.nextV[e.Slot] = m.now.Add(m.params.ProbePeriod)
@@ -1847,6 +1842,21 @@ func (m *Machine) reconcile(effects *[]Effect) {
 		if _, a := m.activeSlot(); a == nil {
 			if s, st := m.findStandbyHealthy(); st != nil {
 				m.beginSwitch(s, "", domain.DrainForced, "auto_promote", effects)
+			}
+		} else if limit := m.params.VMaxLatencyMS; limit > 0 && a.W == domain.CheckOK && a.V == domain.CheckOK && a.VLatencyMS > limit {
+			// Proactive quality switch: keep serving from the slow Active until the
+			// selector moves to a proven-healthy faster Standby, then drain it.
+			activeID, _ := m.activeSlot()
+			for _, s := range domain.Slots() {
+				if s == activeID {
+					continue
+				}
+				cand := m.slots[s]
+				if cand.State == domain.StateStandby && cand.W == domain.CheckOK && cand.V == domain.CheckOK &&
+					cand.VLatencyMS > 0 && cand.VLatencyMS <= limit {
+					m.beginSwitch(s, activeID, domain.DrainGraceful, "v_latency", effects)
+					break
+				}
 			}
 		}
 	}
