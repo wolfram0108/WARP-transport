@@ -167,3 +167,14 @@ tags: [mission, stand, performance, vless, warp, cpu, anchor-home]
 | `wt-dev-trojan-tls` | 200 / 0.569 с | 2.233 с | 4 696 477 Б/с = **37.57 Мбит/с** | 1.41 с |
 
 Все три работают через WARP. Лучший результат — **VLESS+TLS с Vision**: 39.92 Мбит/с и наименьший CPU (1.11 с на 10 МиБ); отставание от цели ≥50 Мбит/с — ~20%, требуется оптимизация TLS (шифр/отпечаток/слот). Реквизиты — только в `.env` (`WT_DEV_*`) и `warp-transport-dev/dev-tunnels/`.
+
+## 8. Интеграция VLESS+TLS+Vision в приложение (v10, коммит `614ae39`)
+
+Парсер `internal/vless/parse.go` принимает `security=tls` и `allowInsecure=1`; рендерер `internal/meow/yaml.go` для TLS не пишет `reality-opts`, при insecure добавляет `skip-cert-verify: true`. Сборка v10 установлена на оба клиента; оба переведены на dev-ссылку `WT_DEV_VLESS_TLS_VISION` (`213.193.199.99:24451`, Vision), состояние `vless: port 24451, flow xtls-rprx-vision, primary:true, active:true, healthy:true`.
+
+| Клиент | SOCKS 10 МиБ через приложение (WARP) | Скорость |
+|---|---:|---:|
+| client1 | 1.964 с | 5 339 816 Б/с = **42.72 Мбит/с** |
+| client2 | 2.006 с | 5 226 956 Б/с = **41.82 Мбит/с** |
+
+Оба HTTP 200, Tailscale на client2 жив. До цели ≥50 Мбит/с через WARP остаётся ~15%. Reality на тех же клиентах давал ~10 Мбит/с.
