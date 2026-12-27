@@ -44,18 +44,26 @@ func clashDelay(ctx context.Context, s store.Settings, tag string) (int, bool) {
 	return out.Delay, true
 }
 
-// warpSlotProbe checks the WARP data path independently of VLESS auth: a TCP
-// connect bound to the slot interface to the VLESS server's address must pass.
-func warpSlotProbe(ctx context.Context, iface, target string) (int, bool) {
-	if iface == "" || target == "" {
+func warpProbeURL(s store.Settings) string {
+	u, err := url.Parse(strings.TrimSpace(s.ProbeHealthURL))
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	return u.String()
+}
+
+// warpSlotProbe checks the WARP data path through a neutral health URL bound
+// to the slot interface; it never depends on a VLESS server or link.
+func warpSlotProbe(ctx context.Context, iface, targetURL string) (int, bool) {
+	if iface == "" || targetURL == "" {
 		return 0, false
 	}
 	cctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(cctx, "curl", "-s", "-o", "/dev/null",
 		"--interface", iface, "--connect-timeout", "3", "--max-time", "4",
-		"-w", "%{time_connect}", "http://"+target+"/").Output()
-	if err != nil && len(out) == 0 {
+		"-w", "%{time_connect}", targetURL).Output()
+	if err != nil {
 		return 0, false
 	}
 	seconds, errTime := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)

@@ -1261,23 +1261,8 @@ const slotHandshakeFreshAge = 3 * time.Minute
 
 func (d *Daemon) probeAll(ctx context.Context, ids []string) probeResults {
 	d.mu.Lock()
-	var rawURL string
-	if d.activeID != "" {
-		for _, e := range d.state.Vless {
-			if e.ID == d.activeID {
-				rawURL = e.URL
-				break
-			}
-		}
-	}
-	if rawURL == "" && len(d.state.Vless) > 0 {
-		rawURL = d.state.Vless[0].URL
-	}
+	probeURL := warpProbeURL(d.settings)
 	d.mu.Unlock()
-	target := ""
-	if v, err := ParseVLESS(rawURL); err == nil {
-		target = fmt.Sprintf("%s:%d", v.Host, v.Port)
-	}
 	ready := map[string]bool{
 		"a": d.kernel.SlotReady("a"),
 		"b": d.kernel.SlotReady("b"),
@@ -1335,12 +1320,12 @@ func (d *Daemon) probeAll(ctx context.Context, ids []string) probeResults {
 				wch <- warpResult{slot: slot}
 				return
 			}
-			if target == "" {
-				// No VLESS link yet: a fresh handshake is the only WARP proof needed.
+			if probeURL == "" {
+				// No configured health URL: a fresh handshake is the only WARP proof needed.
 				wch <- warpResult{slot: slot, probe: vlessProbe{OK: true}}
 				return
 			}
-			delay, ok := warpSlotProbe(ctx, iface, target)
+			delay, ok := warpSlotProbe(ctx, iface, probeURL)
 			wch <- warpResult{slot: slot, probe: vlessProbe{OK: ok, DelayMS: delay}}
 		}(slot, iface)
 	}
