@@ -1144,3 +1144,71 @@ func TestMultiLinkFailoverAndRecovery(t *testing.T) {
 		t.Fatalf("unexpected link status active=%s health=%v", active, health)
 	}
 }
+
+func TestBootstrapVerificationFailuresRestartSearchWithoutVless(t *testing.T) {
+	h := newHarness(t, false, false)
+	fx := h.driveBootstrap([]string{"ep1:2408", "ep2:2408", "ep3:2408"}, []int{120, 80, 100})
+	openA := firstOpen(fx, domain.SlotA)
+	openB := firstOpen(fx, domain.SlotB)
+	if openA == nil || openB == nil {
+		t.Fatalf("expected open for both slots, got %#v", fx)
+	}
+	// Slot B verifies fine.
+	fx = h.apply(EvSlotOpened{At: h.at(time.Second), OpID: openB.OpID, Slot: domain.SlotB, Gen: openB.Gen})
+	vb := firstVerify(fx, domain.SlotB)
+	if vb == nil {
+		t.Fatalf("expected W verify for slot B")
+	}
+	fx = h.apply(EvWarpObserved{At: h.at(time.Second), OpID: vb.OpID, Slot: domain.SlotB, Gen: vb.Gen, OK: true, LatencyMS: 110, HTTPStatus: 204, Reason: "ok", TargetID: "probe"})
+
+	failSlotA := func(open *EffectOpenSession) []Effect {
+		h.t.Helper()
+		if open == nil {
+			h.t.Fatalf("expected open for slot A, got %#v", fx)
+		}
+		fx = h.apply(EvSlotOpened{At: h.at(time.Second), OpID: open.OpID, Slot: domain.SlotA, Gen: open.Gen})
+		v := firstVerify(fx, domain.SlotA)
+		if v == nil {
+			h.t.Fatalf("expected W verify for slot A")
+		}
+		fx = h.apply(EvWarpObserved{At: h.at(time.Second), OpID: v.OpID, Slot: domain.SlotA, Gen: v.Gen, OK: false, Reason: "timeout", TargetID: "probe"})
+		var close *EffectCloseSession
+		for _, c := range effectsOfType[EffectCloseSession](fx) {
+			if c.Slot == domain.SlotA {
+				cc := c
+				close = &cc
+			}
+		}
+		if close == nil {
+			h.t.Fatalf("expected CloseSession for slot A, got %#v", fx)
+		}
+		fx = h.apply(EvSlotClosed{At: h.at(time.Second), OpID: close.OpID, Slot: domain.SlotA, Gen: close.Gen})
+		return fx
+	}
+	// First pooled candidate fails on the real slot; the second pooled
+	// candidate is assigned, fails, and then the pool is empty while slot B
+	// is only WarpReady (no VLESS): the empty slot must trigger a new search.
+	fx = failSlotA(openA)
+	fx = failSlotA(firstOpen(fx, domain.SlotA))
+	if h.slot(domain.SlotA).State != domain.StateEmpty {
+		t.Fatalf("slot A must be Empty after both candidates failed, got %s", h.slot(domain.SlotA).State)
+	}
+	if len(h.m.pool) != 0 {
+		t.Fatalf("pool must be empty after both candidates failed, got %#v", h.m.pool)
+	}
+	if h.slot(domain.SlotB).State != domain.StateWarpReady {
+		t.Fatalf("slot B must remain WarpReady, got %s", h.slot(domain.SlotB).State)
+	}
+	search := h.m.Search()
+	if search == nil || search.Mode != domain.SearchEmergency {
+		t.Fatalf("empty slot without W backfill must start emergency search, got search=%#v effects=%#v", search, fx)
+	}
+	if firstPlan(fx) == nil {
+		t.Fatalf("emergency search must request a candidate plan, got %#v", fx)
+	}
+	// A tick must keep the search alive without needing a new event.
+	fx = h.tick(10 * time.Second)
+	if h.m.Search() == nil {
+		t.Fatalf("emergency search must still be active until candidates are produced")
+	}
+}

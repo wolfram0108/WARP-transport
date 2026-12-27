@@ -690,8 +690,12 @@ func (m *Machine) hasTransientSlot() bool {
 	for _, s := range domain.Slots() {
 		switch m.slots[s].State {
 		case domain.StateOpening, domain.StateVerifying, domain.StateVerifyingV, domain.StateActivating,
-			domain.StateDraining, domain.StateClosing, domain.StateWarpReady:
+			domain.StateDraining, domain.StateClosing:
 			return true
+		// WarpReady is a stable resting state when VLESS verification is not
+		// available (no link or engine not ready); reconcile starts V
+		// verification itself when it becomes possible, so a WarpReady slot
+		// must not block search for a missing second W-ready slot.
 		case domain.StateStandby:
 			// healthy Standby is not transient, but an unhealthy one is handled elsewhere
 			sl := m.slots[s]
