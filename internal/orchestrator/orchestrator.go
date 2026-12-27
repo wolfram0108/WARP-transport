@@ -24,6 +24,7 @@ import (
 	"warp-transport/internal/domain"
 	"warp-transport/internal/history"
 	"warp-transport/internal/kernelnet"
+	"warp-transport/internal/localdns"
 	"warp-transport/internal/meow"
 	"warp-transport/internal/provision"
 	"warp-transport/internal/recorder"
@@ -71,6 +72,9 @@ type Orchestrator struct {
 
 	rngMu sync.Mutex
 	rng   *mathrand.Rand
+
+	dnsMu  sync.Mutex
+	dnsSrv *localdns.Server
 
 	wg sync.WaitGroup
 }
@@ -207,6 +211,7 @@ func (o *Orchestrator) Run(ctx context.Context) {
 	o.mu.Lock()
 	o.persistAndPublishLocked(time.Now().UTC())
 	o.mu.Unlock()
+	o.startLocalDNS()
 	go o.tickLoop(ctx)
 	o.maybeEnsureEngine()
 	for {
@@ -347,6 +352,7 @@ func (o *Orchestrator) Unsubscribe(ch chan []byte) {
 
 func (o *Orchestrator) shutdown() {
 	o.engine.Stop()
+	o.stopLocalDNS()
 	o.probeMu.Lock()
 	for _, cancel := range o.probeCancels {
 		cancel()
@@ -382,4 +388,77 @@ func (o *Orchestrator) currentRNG() *mathrand.Rand {
 	o.rngMu.Lock()
 	defer o.rngMu.Unlock()
 	return o.rng
+}
+
+// dnsMark returns the routing mark of a slot that can currently carry the
+// local DNS queries: the Active slot first, then any W-verified service slot.
+func (o *Orchestrator) dnsMark() (uint32, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	p := o.machine.Persisted()
+	best := domain.SlotID("")
+	rank := 0
+	for _, s := range domain.Slots() {
+		sl := p.Slots[s]
+		if sl == nil || sl.W != domain.CheckOK {
+			continue
+		}
+		r := 0
+		switch sl.State {
+		case domain.StateActive:
+			r = 5
+		case domain.StateActivating:
+			r = 4
+		case domain.StateStandby:
+			r = 3
+		case domain.StateVerifyingV:
+			r = 2
+		case domain.StateWarpReady:
+			r = 1
+		}
+		if r > rank {
+			rank = r
+			best = s
+		}
+	}
+	if best == "" {
+		return 0, false
+	}
+	return best.FWMark(), true
+}
+
+func (o *Orchestrator) stopLocalDNS() {
+	o.dnsMu.Lock()
+	srv := o.dnsSrv
+	o.dnsSrv = nil
+	o.dnsMu.Unlock()
+	if srv != nil {
+		srv.Close()
+	}
+}
+
+func (o *Orchestrator) startLocalDNS() {
+	s := o.getSettings()
+	o.dnsMu.Lock()
+	defer o.dnsMu.Unlock()
+	if o.dnsSrv != nil {
+		return
+	}
+	timeout := time.Duration(s.ProbeTimeoutSeconds) * time.Second
+	srv := &localdns.Server{
+		Listen: s.DNSListen, Port: s.DNSListenPort,
+		Upstream: s.DNSUpstream, UpstreamPort: s.DNSUpstreamPort,
+		Timeout: timeout, Mark: o.dnsMark,
+	}
+	if err := srv.Start(context.Background()); err != nil {
+		log.Printf("local dns %s:%d: %v", s.DNSListen, s.DNSListenPort, err)
+		o.rec.Write("error", map[string]any{"class": "local_dns_bind_failed"})
+		return
+	}
+	o.dnsSrv = srv
+}
+
+func (o *Orchestrator) restartLocalDNS() {
+	o.stopLocalDNS()
+	o.startLocalDNS()
 }

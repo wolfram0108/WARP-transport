@@ -175,6 +175,10 @@ func (o *Orchestrator) UpdateSettings(p SettingsPayload) error {
 		// settings; the link list itself is unchanged.
 		o.post(core.EvVlessLinksChanged{At: time.Now().UTC(), Links: vless})
 	}
+	if old.DNSListen != next.DNSListen || old.DNSListenPort != next.DNSListenPort ||
+		old.DNSUpstream != next.DNSUpstream || old.DNSUpstreamPort != next.DNSUpstreamPort {
+		o.restartLocalDNS()
+	}
 	return nil
 }
 
