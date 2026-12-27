@@ -21,6 +21,7 @@ type Params struct {
 	CloseRetry        time.Duration
 	DrainTimeout      time.Duration
 	ProvisionRetry    time.Duration
+	ProvisionRefresh  time.Duration
 	VMaxLatencyMS     int
 	VSwitchCooldown   time.Duration
 }
@@ -58,6 +59,9 @@ func (p Params) withDefaults() Params {
 	}
 	if p.ProvisionRetry <= 0 {
 		p.ProvisionRetry = 30 * time.Second
+	}
+	if p.ProvisionRefresh <= 0 {
+		p.ProvisionRefresh = 6 * time.Hour
 	}
 	return p
 }

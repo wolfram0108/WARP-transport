@@ -1005,3 +1005,52 @@ func TestCloseFailureRetriesAfterBackoff(t *testing.T) {
 		t.Fatalf("after cleanup slot must be Empty or Opening a replacement, got %s", h.slot(domain.SlotA).State)
 	}
 }
+
+func TestScheduledRefreshFiresOnTimeAndRetriesAfterFailure(t *testing.T) {
+	h := setupActiveAndStandby(t)
+	fx := h.tick(time.Second)
+	if len(effectsOfType[EffectProvisionProfile](fx)) != 0 {
+		t.Fatalf("refresh must not start before its schedule")
+	}
+	at, _, _ := h.m.RefreshState()
+	if at.IsZero() {
+		t.Fatalf("refresh schedule was not armed")
+	}
+	// Nothing may be provisioned one second before the scheduled moment.
+	fx = h.tick(at.Sub(h.now) - time.Second)
+	if len(effectsOfType[EffectProvisionProfile](fx)) != 0 {
+		t.Fatalf("refresh started early")
+	}
+	fx = h.tick(2 * time.Second)
+	provs := effectsOfType[EffectProvisionProfile](fx)
+	if len(provs) != 3 {
+		t.Fatalf("scheduled refresh must provision all three roles, got %d", len(provs))
+	}
+	for _, p := range provs {
+		if p.Reason != "scheduled_refresh" {
+			t.Fatalf("unexpected provision reason %q", p.Reason)
+		}
+	}
+	// While a refresh is in flight, ticks must not start a second one.
+	fx = h.tick(time.Second)
+	if len(effectsOfType[EffectProvisionProfile](fx)) != 0 {
+		t.Fatalf("refresh must not duplicate while in flight")
+	}
+	// A failed refresh is reported and rescheduled for retry.
+	p := provs[0]
+	h.apply(EvProvisionResult{At: h.at(time.Second), OpID: p.OpID, Role: p.Role, OK: false, Err: "control_plane_unavailable"})
+	_, _, rerr := h.m.RefreshState()
+	if rerr != "control_plane_unavailable" {
+		t.Fatalf("refresh error not reported: %q", rerr)
+	}
+	// A successful registration via the own tunnel reports the tunnel path.
+	q := provs[2]
+	h.apply(EvProvisionResult{At: h.at(time.Second), OpID: q.OpID, Role: q.Role, OK: true, StrategyID: "own-tunnel-api", Profile: &domain.Profile{
+		Role: q.Role, Generation: 9, SchemaVersion: domain.SchemaVersion, PrivateKey: "k", PeerPublicKey: "p",
+		Addresses: []string{"172.16.0.2/32"}, MTU: 1280,
+	}})
+	_, path, _ := h.m.RefreshState()
+	if path != "tunnel" {
+		t.Fatalf("refresh path must be tunnel for own-tunnel strategy, got %q", path)
+	}
+}

@@ -3,6 +3,7 @@ package core
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"warp-transport/internal/domain"
@@ -76,6 +77,9 @@ type Machine struct {
 	provRetryAt  map[domain.ProfileRole]time.Time
 	provFails    map[domain.ProfileRole]int
 	provErr      map[domain.ProfileRole]string
+	refreshAt    time.Time
+	refreshPath  string
+	refreshErr   string
 
 	search         *searchRuntime
 	bootstrapped   bool
@@ -238,6 +242,72 @@ func (m *Machine) Vless() []domain.VLESSLink {
 
 // ProvisionError returns the last provisioning error for a role.
 func (m *Machine) ProvisionError(role domain.ProfileRole) string { return m.provErr[role] }
+
+// RefreshState returns the next scheduled profile refresh time, the strategy
+// path of the last successful refresh and the last refresh error.
+func (m *Machine) RefreshState() (time.Time, string, string) {
+	return m.refreshAt, m.refreshPath, m.refreshErr
+}
+
+func (m *Machine) profilesReady() bool {
+	for _, role := range domain.ProfileRoles() {
+		if m.profiles[role] == nil {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *Machine) provisionInFlightAny() bool {
+	for _, role := range domain.ProfileRoles() {
+		if m.provInFlight[role] {
+			return true
+		}
+	}
+	return false
+}
+
+// refreshPathFor maps a provisioning strategy to the public refresh path:
+// updates through our own working transport are reported as "tunnel".
+func refreshPathFor(strategyID string) string {
+	if strings.HasPrefix(strategyID, "own-tunnel") {
+		return "tunnel"
+	}
+	return "direct"
+}
+
+// nextRefreshAt mirrors the profile expiry policy: a profile with an expiry
+// time is refreshed halfway to it; otherwise the configured refresh interval
+// after issuance (or from now) applies.
+func (m *Machine) nextRefreshAt() time.Time {
+	interval := m.params.ProvisionRefresh
+	if interval <= 0 {
+		interval = 6 * time.Hour
+	}
+	var earliestExpiry, latestIssued time.Time
+	for _, role := range domain.ProfileRoles() {
+		p := m.profiles[role]
+		if p == nil {
+			continue
+		}
+		if !p.ExpiresAt.IsZero() && (earliestExpiry.IsZero() || p.ExpiresAt.Before(earliestExpiry)) {
+			earliestExpiry = p.ExpiresAt
+		}
+		if p.IssuedAt.After(latestIssued) {
+			latestIssued = p.IssuedAt
+		}
+	}
+	if !earliestExpiry.IsZero() {
+		if remaining := earliestExpiry.Sub(m.now); remaining > 0 {
+			return m.now.Add(remaining / 2)
+		}
+		return m.now.Add(time.Minute)
+	}
+	if !latestIssued.IsZero() {
+		return latestIssued.Add(interval)
+	}
+	return m.now.Add(interval)
+}
 
 // ProvisioningInFlight reports whether a role is currently being registered.
 func (m *Machine) ProvisioningInFlight(role domain.ProfileRole) bool { return m.provInFlight[role] }
@@ -730,6 +800,9 @@ func (m *Machine) rollbackPending(s domain.SlotID, effects *[]Effect) {
 	}
 	p := m.pending[role]
 	delete(m.pending, role)
+	if len(m.pending) == 0 && !m.provisionInFlightAny() {
+		m.refreshAt = m.nextRefreshAt()
+	}
 	// Retry the same endpoint with the previous valid profile: rollback is
 	// about the candidate profile, not about the endpoint.
 	if ep := m.slots[s].Endpoint; ep != "" {
@@ -754,6 +827,10 @@ func (m *Machine) commitPending(s domain.SlotID, effects *[]Effect) {
 	m.profiles[role] = p
 	delete(m.pending, role)
 	delete(m.rotationEndpoint, s)
+	if len(m.pending) == 0 && !m.provisionInFlightAny() {
+		m.refreshErr = ""
+		m.refreshAt = m.nextRefreshAt()
+	}
 	m.journalEvent("provision_result", map[string]any{"role": string(role), "profile_gen": p.Generation, "result": "activated", "strategy_id": ""})
 	*effects = append(*effects, EffectSaveProfiles{Bundle: m.ProfileBundle()})
 }
@@ -1241,6 +1318,10 @@ func (m *Machine) onProvisionResult(e EvProvisionResult, effects *[]Effect) {
 		m.provFails[role]++
 		m.provErr[role] = e.Err
 		m.provRetryAt[role] = m.now.Add(m.params.ProvisionRetry)
+		if m.profilesReady() {
+			m.refreshErr = e.Err
+			m.refreshAt = m.now.Add(m.params.ProvisionRetry)
+		}
 		m.journalEvent("provision_result", map[string]any{"role": string(role), "result": "failed", "strategy_id": e.StrategyID, "error_class": e.Err})
 		m.reconcile(effects)
 		return
@@ -1252,6 +1333,11 @@ func (m *Machine) onProvisionResult(e EvProvisionResult, effects *[]Effect) {
 	}
 	m.provErr[role] = ""
 	m.provFails[role] = 0
+	m.refreshPath = refreshPathFor(e.StrategyID)
+	if !m.provisionInFlightAny() && len(m.pending) == 0 {
+		m.refreshErr = ""
+		m.refreshAt = m.nextRefreshAt()
+	}
 	m.journalEvent("provision_result", map[string]any{"role": string(role), "profile_gen": prof.Generation, "result": "ok", "strategy_id": e.StrategyID})
 	if m.profiles[role] == nil {
 		m.profiles[role] = &prof
@@ -1762,6 +1848,19 @@ func (m *Machine) tick(effects *[]Effect) {
 	}
 	if changed {
 		m.journalEvent("pool_changed", map[string]any{"pool_count": len(m.pool), "state": "Stale", "reason": "ttl"})
+	}
+	// Scheduled profile refresh: fires at refreshAt, retries after a failed
+	// refresh and waits until any pending rotation has been proven.
+	if m.running && m.profilesReady() && !m.provisionInFlightAny() && len(m.pending) == 0 {
+		if m.refreshAt.IsZero() {
+			m.refreshAt = m.nextRefreshAt()
+		}
+		if !m.now.Before(m.refreshAt) {
+			for _, role := range domain.ProfileRoles() {
+				m.startProvision(role, "scheduled_refresh", effects)
+			}
+			m.refreshAt = m.now.Add(m.params.ProvisionRetry)
+		}
 	}
 	// Bootstrap deadline.
 	if m.search != nil && m.search.mode == domain.SearchBootstrap {

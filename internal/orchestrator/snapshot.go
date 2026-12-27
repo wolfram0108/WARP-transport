@@ -87,6 +87,11 @@ func (o *Orchestrator) buildSnapshotLocked(now time.Time) Snapshot {
 		if !expires.IsZero() {
 			pi.ExpiresAt = expires.UTC().Format(time.RFC3339)
 		}
+		if ra, rp, re := o.machine.RefreshState(); !ra.IsZero() || rp != "" || re != "" {
+			pi.RefreshAt = fmtSeconds(ra)
+			pi.RefreshPath = rp
+			pi.RefreshError = re
+		}
 		snap.Provisioning = pi
 	} else {
 		inFlight := false
@@ -260,6 +265,13 @@ func (o *Orchestrator) channelInfo(slot domain.SlotID, sl *domain.Slot, pb domai
 		}
 		if !prof.ExpiresAt.IsZero() {
 			ci.ExpiresAt = prof.ExpiresAt.UTC().Format(time.RFC3339)
+		}
+	}
+	if o.machine != nil {
+		if ra, rp, re := o.machine.RefreshState(); !ra.IsZero() || rp != "" || re != "" {
+			ci.RefreshAt = fmtSeconds(ra)
+			ci.RefreshPath = rp
+			ci.RefreshError = re
 		}
 	}
 	return ci
