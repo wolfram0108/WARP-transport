@@ -991,6 +991,14 @@ func (m *Machine) onWarpObserved(e EvWarpObserved, effects *[]Effect) {
 	default:
 		return
 	}
+	if !e.OK && e.Reason == "target_unavailable" {
+		// The probe target or its DNS is unavailable, not the endpoint.
+		// Never count it as an endpoint failure; retry on the next period.
+		sl.WReason = e.Reason
+		m.nextW[e.Slot] = m.now.Add(m.params.ProbePeriod)
+		m.reconcile(effects)
+		return
+	}
 	if e.OK {
 		sl.W = domain.CheckOK
 		sl.WFails = 0
@@ -1531,6 +1539,13 @@ func (m *Machine) onCandidateFailed(e EvCandidateFailed, effects *[]Effect) {
 	}
 	sr.inFlight = false
 	sr.current = ""
+	if e.Reason == "target_unavailable" {
+		// Probe targets/DNS unavailable: do not blame or quarantine the
+		// candidate; continue the search on the next candidate.
+		m.journalEvent("w_check", map[string]any{"slot": "probe", "generation": 0, "ok": false, "latency_ms": 0, "http_code": 0, "reason": e.Reason, "target_id": "none"})
+		m.nextProbe(effects)
+		return
+	}
 	m.recordFailure(e.Endpoint, "probe_"+e.Reason, "w")
 	m.removePoolEndpoint(e.Endpoint, domain.CandidateQuarantined, "probe_"+e.Reason)
 	m.journalEvent("w_check", map[string]any{"slot": "probe", "generation": 0, "ok": false, "latency_ms": 0, "http_code": 0, "reason": e.Reason, "target_id": "probe"})

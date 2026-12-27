@@ -116,7 +116,11 @@ func (o *Orchestrator) startVerifyW(ctx context.Context, e core.EffectVerifySess
 	o.wg.Add(1)
 	go func() {
 		defer o.wg.Done()
-		res := wprobe.Check(ctx, e.Slot.FWMark(), s.ProbeHealthURL,
+		targets := s.ProbeTargets
+		if len(targets) == 0 {
+			targets = []string{s.ProbeHealthURL}
+		}
+		res := wprobe.CheckTargets(ctx, e.Slot.FWMark(), targets,
 			time.Duration(s.ProbeTimeoutSeconds)*time.Second, time.Duration(s.ProbeDialTimeoutSeconds)*time.Second)
 		o.post(core.EvWarpObserved{
 			At: time.Now().UTC(), OpID: e.OpID, Slot: e.Slot, Gen: e.Gen,

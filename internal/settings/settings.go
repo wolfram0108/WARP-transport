@@ -49,6 +49,7 @@ type Settings struct {
 
 	ProbeHealthURL      string
 	ProbeSpeedURL       string
+	ProbeTargets        []string
 	ProbeTimeoutSeconds int
 	ProbeDialTimeoutSeconds int
 
@@ -116,6 +117,9 @@ func Load() Settings {
 	}
 	if urls := readControlPlane(); len(urls) > 0 {
 		s.ControlPlane = urls
+	}
+	if len(s.ProbeTargets) == 0 && s.ProbeHealthURL != "" {
+		s.ProbeTargets = []string{s.ProbeHealthURL}
 	}
 	if s.MeowDir == "" {
 		s.MeowDir = RunDir
@@ -189,6 +193,7 @@ func Save(s Settings) error {
 	wi("PROVISION_TIMEOUT_SECONDS", s.ProvisionTimeoutSeconds)
 	w("PROBE_HEALTH_URL", s.ProbeHealthURL)
 	w("PROBE_SPEED_URL", s.ProbeSpeedURL)
+	w("PROBE_TARGETS", strings.Join(s.ProbeTargets, " "))
 	wi("PROBE_TIMEOUT_SECONDS", s.ProbeTimeoutSeconds)
 	wi("PROBE_DIAL_TIMEOUT_SECONDS", s.ProbeDialTimeoutSeconds)
 	w("WARP_ENDPOINT_HOST", s.WarpEndpointHost)
@@ -310,6 +315,8 @@ func setValue(s Settings, k, v string) Settings {
 		if v != "" {
 			s.ProbeSpeedURL = v
 		}
+	case "PROBE_TARGETS":
+		s.ProbeTargets = strings.Fields(v)
 	case "PROBE_TIMEOUT_SECONDS":
 		if atoi > 0 {
 			s.ProbeTimeoutSeconds = atoi

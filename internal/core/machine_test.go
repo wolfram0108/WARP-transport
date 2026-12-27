@@ -729,3 +729,46 @@ func TestRotationRollsBackToPreviousProfileOnFailure(t *testing.T) {
 		t.Fatalf("rollback must reopen old profile gen=%d oldGen=%d endpoint=%s want %s", openB.Profile.Generation, oldGen, openB.Endpoint, epB)
 	}
 }
+
+func TestTargetUnavailableIsNotAnEndpointFailure(t *testing.T) {
+	h := setupActiveAndStandby(t)
+	fx := h.tick(10 * time.Second)
+	w := firstVerify(fx, domain.SlotA)
+	if w == nil {
+		t.Fatalf("expected W probe for Active slot, got %#v", fx)
+	}
+	fx = h.apply(EvWarpObserved{At: h.at(time.Second), OpID: w.OpID, Slot: domain.SlotA, Gen: w.Gen, OK: false, Reason: "target_unavailable", TargetID: "none"})
+	if h.slot(domain.SlotA).State != domain.StateActive {
+		t.Fatalf("target failure must not change Active state, got %s", h.slot(domain.SlotA).State)
+	}
+	if h.slot(domain.SlotA).WFails != 0 {
+		t.Fatalf("target failure must not count toward W threshold, got %d", h.slot(domain.SlotA).WFails)
+	}
+	if len(h.m.endpoints) != 0 {
+		t.Fatalf("target failure must not quarantine endpoint")
+	}
+	if len(effectsOfType[EffectSelectSlot](fx)) != 0 {
+		t.Fatalf("target failure must not trigger selector change")
+	}
+}
+
+func TestProbeTargetUnavailableDoesNotQuarantineCandidate(t *testing.T) {
+	h := newHarness(t, false, false)
+	fx := h.take()
+	if firstPlan(fx) == nil {
+		fx = h.apply(EvTick{Now: h.at(time.Second)})
+	}
+	plan := firstPlan(fx)
+	fx = h.apply(EvCandidatesPlanned{SearchID: plan.SearchID, Endpoints: []string{"ep1:2408", "ep2:2408"}})
+	probe := firstProbe(fx)
+	fx = h.apply(EvCandidateFailed{OpID: probe.OpID, SearchID: probe.SearchID, Endpoint: probe.Endpoint, Reason: "target_unavailable", At: h.at(time.Second)})
+	if len(h.m.endpoints) != 0 {
+		t.Fatalf("target_unavailable must not quarantine the endpoint: %#v", h.m.endpoints)
+	}
+	if len(h.m.pool) != 0 {
+		t.Fatalf("target_unavailable must not add candidate to pool")
+	}
+	if next := firstProbe(fx); next == nil || next.Endpoint != "ep2:2408" {
+		t.Fatalf("search must continue with next candidate after target_unavailable, got %#v", fx)
+	}
+}

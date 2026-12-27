@@ -7,6 +7,7 @@ package wprobe
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -26,21 +27,20 @@ type Result struct {
 	TargetID   string
 }
 
-// Check probes rawURL through the socket marked with mark.
+// Check probes one rawURL through the socket marked with mark.
 func Check(ctx context.Context, mark uint32, rawURL string, timeout, dialTimeout time.Duration) Result {
-	const targetID = "health"
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return Result{Reason: "bad_target", TargetID: targetID}
-	}
-	host := u.Hostname()
-	port := u.Port()
-	if port == "" {
-		if u.Scheme == "https" {
-			port = "443"
-		} else {
-			port = "80"
-		}
+	return CheckTargets(ctx, mark, []string{rawURL}, timeout, dialTimeout)
+}
+
+// CheckTargets tries the configured target registry. A parse/DNS failure of a
+// target is not an endpoint failure: the next target/source is tried first,
+// and only when no target can be resolved at all does it report
+// "target_unavailable" without blaming the endpoint. Once a target resolves
+// to real public IPs, an HTTP failure through the marked socket is an
+// endpoint-path failure (timeout/http_error/dial_error).
+func CheckTargets(ctx context.Context, mark uint32, rawURLs []string, timeout, dialTimeout time.Duration) Result {
+	if len(rawURLs) == 0 {
+		return Result{Reason: "target_unavailable", TargetID: "none"}
 	}
 	if timeout <= 0 {
 		timeout = 6 * time.Second
@@ -48,28 +48,46 @@ func Check(ctx context.Context, mark uint32, rawURL string, timeout, dialTimeout
 	if dialTimeout <= 0 {
 		dialTimeout = 4 * time.Second
 	}
-	rctx, cancel := context.WithTimeout(ctx, timeout)
-	ips, err := netresolve.New(dialTimeout).LookupIPv4(rctx, host)
-	cancel()
-	if err != nil || len(ips) == 0 {
-		if ctx.Err() != nil {
-			return Result{Reason: "canceled", TargetID: targetID}
+	for idx, raw := range rawURLs {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			continue
 		}
-		return Result{Reason: "dns_error", TargetID: targetID}
+		host := u.Hostname()
+		port := u.Port()
+		if port == "" {
+			if u.Scheme == "https" {
+				port = "443"
+			} else {
+				port = "80"
+			}
+		}
+		rctx, cancel := context.WithTimeout(ctx, timeout)
+		ips, err := netresolve.New(dialTimeout).LookupIPv4(rctx, host)
+		cancel()
+		if err != nil || len(ips) == 0 {
+			if ctx.Err() != nil {
+				return Result{Reason: "canceled", TargetID: "none"}
+			}
+			continue
+		}
+		targetID := fmt.Sprintf("target-%d", idx)
+		for _, ip := range ips {
+			if ctx.Err() != nil {
+				return Result{Reason: "canceled", TargetID: targetID}
+			}
+			res := tryIP(ctx, mark, u, host, ip, port, timeout, dialTimeout)
+			if res.OK {
+				res.TargetID = targetID
+				return res
+			}
+			if res.Reason == "timeout" || res.Reason == "http_error" || res.Reason == "dial_error" {
+				res.TargetID = targetID
+				return res
+			}
+		}
 	}
-	lastReason := "dial_error"
-	for _, ip := range ips {
-		if ctx.Err() != nil {
-			return Result{Reason: "canceled", TargetID: targetID}
-		}
-		res := tryIP(ctx, mark, u, host, ip, port, timeout, dialTimeout)
-		if res.OK {
-			res.TargetID = targetID
-			return res
-		}
-		lastReason = res.Reason
-	}
-	return Result{Reason: lastReason, TargetID: targetID}
+	return Result{Reason: "target_unavailable", TargetID: "none"}
 }
 
 func tryIP(ctx context.Context, mark uint32, u *url.URL, host, ip, port string, timeout, dialTimeout time.Duration) Result {

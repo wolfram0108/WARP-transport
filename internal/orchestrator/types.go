@@ -148,6 +148,15 @@ func applyPayload(base settings.Settings, p SettingsPayload) settings.Settings {
 	base.WarpEndpointPorts = p.WarpEndpointPorts
 	base.ProbeHealthURL = p.ProbeHealthURL
 	base.ProbeSpeedURL = p.ProbeSpeedURL
+	if len(base.ProbeTargets) == 0 {
+		base.ProbeTargets = []string{p.ProbeHealthURL}
+	} else {
+		targets := append([]string(nil), base.ProbeTargets...)
+		if len(targets) == 0 || targets[0] != p.ProbeHealthURL {
+			targets = append([]string{p.ProbeHealthURL}, targets...)
+		}
+		base.ProbeTargets = targets
+	}
 	base.LogMaxBytes = p.LogMaxBytes
 	base.LogKeep = p.LogKeep
 	base.AvailabilityMaxBytes = p.AvailabilityMaxBytes

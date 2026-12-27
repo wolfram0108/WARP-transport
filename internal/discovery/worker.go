@@ -66,6 +66,10 @@ func (w *Worker) Probe(ctx context.Context, opID uint64, endpoint string, profil
 	}()
 	timeout := time.Duration(w.settings.ProbeTimeoutSeconds) * time.Second
 	dial := time.Duration(w.settings.ProbeDialTimeoutSeconds) * time.Second
-	res := wprobe.Check(ctx, domain.ProbeFWMark, w.settings.ProbeHealthURL, timeout, dial)
+	targets := w.settings.ProbeTargets
+	if len(targets) == 0 {
+		targets = []string{w.settings.ProbeHealthURL}
+	}
+	res := wprobe.CheckTargets(ctx, domain.ProbeFWMark, targets, timeout, dial)
 	return ProbeResult{W: res, Reason: res.Reason}
 }
