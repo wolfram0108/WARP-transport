@@ -157,9 +157,13 @@ func New(version string) (*Orchestrator, error) {
 		o.engineMu.Unlock()
 		o.post(core.EvCoreExit{At: time.Now().UTC(), Reason: reason})
 	}
-	rec.Start(map[string]any{
+	startFields := map[string]any{
 		"version": version, "arch": runtimeArch(), "recovered_ownership": recovered,
-	})
+	}
+	for k, v := range hostInfoFields() {
+		startFields[k] = v
+	}
+	rec.Start(startFields)
 	for _, name := range recovered {
 		rec.Write("error", map[string]any{"class": "startup_recovered", "object": name})
 	}
@@ -266,11 +270,15 @@ func (o *Orchestrator) handleEvent(ctx context.Context, ev core.Event) {
 	journal := o.machine.TakeJournal()
 	now := time.Now().UTC()
 	persisted := o.machine.Persisted()
+	transitioned := false
 	for _, j := range journal {
 		o.rec.Write(j.Kind, j.Fields)
 		switch j.Kind {
 		case "w_check", "v_check", "state_transition", "selector_change", "candidate_verified":
 			o.historyRev++
+		}
+		if j.Kind == "state_transition" {
+			transitioned = true
 		}
 		if j.Kind == "w_check" && o.hist != nil {
 			if slotName, ok := j.Fields["slot"].(string); ok && slotName != "probe" {
@@ -284,7 +292,11 @@ func (o *Orchestrator) handleEvent(ctx context.Context, ev core.Event) {
 		}
 	}
 	o.persistAndPublishLocked(now)
+	poolCount := len(persisted.Pool)
 	o.mu.Unlock()
+	if transitioned {
+		o.writeResourceSample(poolCount)
+	}
 	o.executeEffects(ctx, effects)
 	if _, ok := ev.(core.EvVlessLinksChanged); ok {
 		o.engineMu.Lock()
@@ -293,6 +305,28 @@ func (o *Orchestrator) handleEvent(ctx context.Context, ev core.Event) {
 		o.engineMu.Unlock()
 		o.maybeEnsureEngine()
 	}
+}
+
+// writeResourceSample records one OBSERVABILITY resource_sample on a state
+// transition. Counts come from the ownership manifest and the engine
+// supervisor; reads never alter decisions or block the state loop.
+func (o *Orchestrator) writeResourceSample(poolCount int) {
+	ownIfaces, ownRules := 0, 0
+	if o.kernel != nil && o.kernel.Manifest != nil {
+		for _, ent := range o.kernel.Manifest.Entries() {
+			switch ent.Kind {
+			case kernelnet.KindInterface:
+				ownIfaces++
+			case kernelnet.KindRule:
+				ownRules++
+			}
+		}
+	}
+	ownProcs := 0
+	if o.engine != nil && o.engine.Running() {
+		ownProcs = 1
+	}
+	o.rec.Write("resource_sample", resourceSampleFields(poolCount, ownIfaces, ownRules, ownProcs))
 }
 
 func (o *Orchestrator) persistAndPublishLocked(now time.Time) {
