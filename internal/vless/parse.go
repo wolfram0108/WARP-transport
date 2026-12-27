@@ -35,7 +35,7 @@ type PublicInfo struct {
 func (l Link) Public() PublicInfo { return PublicInfo{Host: l.Host, Port: l.Port, Flow: l.Flow} }
 
 // Parse validates the link shape required by the WARP transport: Reality TLS,
-// TCP/raw transport, VLESS Vision flow.
+// TCP/raw transport, optionally VLESS Vision flow.
 func Parse(raw string) (Link, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -60,8 +60,8 @@ func Parse(raw string) (Link, error) {
 	if q.Get("security") != "reality" {
 		return Link{}, errors.New("нужна VLESS-ссылка с security=reality")
 	}
-	if q.Get("flow") != "xtls-rprx-vision" {
-		return Link{}, errors.New("нужна VLESS-ссылка с flow=xtls-rprx-vision")
+	if flow := q.Get("flow"); flow != "" && flow != "xtls-rprx-vision" {
+		return Link{}, errors.New("поддерживается только flow=xtls-rprx-vision или пустой flow")
 	}
 	typ := q.Get("type")
 	if typ != "" && typ != "tcp" && typ != "raw" {

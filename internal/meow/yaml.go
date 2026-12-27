@@ -57,7 +57,9 @@ func RenderYAML(links []domain.VLESSLink, proxyPort int, apiController string) (
 		w("    uuid: %s\n", yamlScalar(link.UUID))
 		w("    network: tcp\n")
 		w("    udp: true\n")
-		w("    flow: %s\n", yamlScalar(link.Flow))
+		if link.Flow != "" {
+			w("    flow: %s\n", yamlScalar(link.Flow))
+		}
 		w("    tls: true\n")
 		w("    servername: %s\n", yamlScalar(link.SNI))
 		w("    client-fingerprint: %s\n", yamlScalar(link.FP))
