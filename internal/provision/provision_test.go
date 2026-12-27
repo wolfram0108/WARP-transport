@@ -269,3 +269,96 @@ func TestProvisionFallsBackToNextStrategyAndSanitizesFailure(t *testing.T) {
 		t.Fatalf("error detail leaks response details: %v", err)
 	}
 }
+
+func TestNewProviderUsesConfiguredControlPlane(t *testing.T) {
+	s := testSettings()
+	s.ControlPlane = []string{"https://custom.example:8443/v9/reg"}
+	p := NewProvider(s)
+	if len(p.Strategies) == 0 {
+		t.Fatalf("registry is empty")
+	}
+	first := p.Strategies[0]
+	if first.Family != FamilyDirect || first.Host != "custom.example" || first.Port != 8443 ||
+		first.SNI != "custom.example" || first.HTTPHost != "custom.example:8443" || first.Path != "/v9/reg" {
+		t.Fatalf("configured control-plane must be the first direct strategy, got %#v", first)
+	}
+	for _, st := range p.Strategies {
+		for _, h := range []string{st.Host, st.HTTPHost} {
+			if h == primaryHost || h == alternateHost {
+				t.Fatalf("strategy %s still uses a host removed from control_plane: %q", st.ID, h)
+			}
+		}
+	}
+	// An empty list keeps the official built-in registry.
+	def := NewProvider(testSettings())
+	if len(def.Strategies) == 0 || def.Strategies[0].ID != "direct-api-443" {
+		t.Fatalf("empty control_plane must fall back to official defaults, got %#v", def.Strategies)
+	}
+}
+
+func TestProvisionRetriesConfiguredAttempts(t *testing.T) {
+	var mu sync.Mutex
+	calls := 0
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		if n <= 2 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"account":{"ttl":"2027-01-26T12:00:00Z"},"config":{"interface":{"addresses":{"v4":"172.16.0.9","v6":"2606:4700:110::9"}},"peers":[{"public_key":"peer-pub","endpoint":{"v4":"162.159.192.7:0","ports":[2408]}}]}}`))
+	}))
+	defer srv.Close()
+	bad := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer bad.Close()
+
+	s := testSettings()
+	s.ProvisionAttempts = 3
+	p := NewProvider(s)
+	p.Strategies = []Strategy{{ID: "only", Family: FamilyDirect, Host: "api.cloudflareclient.com", Port: 443, SNI: "api.cloudflareclient.com", HTTPHost: "api.cloudflareclient.com", Path: RegistrationPath}}
+	override := func(addr string) func(Strategy) *http.Transport {
+		return func(s Strategy) *http.Transport {
+			return &http.Transport{
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: true, ServerName: s.SNI, NextProtos: []string{"http/1.1"}},
+				DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+					return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, network, addr)
+				},
+				ForceAttemptHTTP2: false,
+			}
+		}
+	}
+	p.TransportOverride = override(srv.Listener.Addr().String())
+	if _, id, err := p.Provision(context.Background(), domain.ProfileProbe, 1); err != nil || id != "only" {
+		t.Fatalf("expected success on the third attempt, err=%v id=%q", err, id)
+	}
+	mu.Lock()
+	got := calls
+	mu.Unlock()
+	if got != 3 {
+		t.Fatalf("expected 3 registration calls, got %d", got)
+	}
+
+	// Exhausting the configured attempts returns the sanitized class.
+	s.ProvisionAttempts = 2
+	p.Settings.ProvisionAttempts = 2
+	p.TransportOverride = override(bad.Listener.Addr().String())
+	_, _, err := p.Provision(context.Background(), domain.ProfileSlotA, 1)
+	var pe *Error
+	if !errors.As(err, &pe) || pe.Class != ClassControlUnavailable {
+		t.Fatalf("expected control_plane_unavailable, got %v", err)
+	}
+	mu.Lock()
+	got = calls
+	mu.Unlock()
+	if got != 5 {
+		t.Fatalf("expected 3+2 registration calls, got %d", got)
+	}
+}

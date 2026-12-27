@@ -146,3 +146,53 @@ func TestScanPrefixesNormalizes(t *testing.T) {
 		t.Fatalf("unexpected prefixes: %v", got)
 	}
 }
+
+func TestPlanBootstrapIncludesConfiguredHostEndpointsFirst(t *testing.T) {
+	s := plannerSettings()
+	hostEPs := []string{"203.0.113.7:2408", "203.0.113.7:1701"}
+	list, ex := planCandidatesExtra(core.EffectPlanCandidates{Mode: domain.SearchBootstrap, Count: 2}, s, rand.New(rand.NewSource(5)), hostEPs)
+	if ex {
+		t.Fatalf("unexpected exhaustion")
+	}
+	if len(list) < 2 || list[0] != hostEPs[0] || list[1] != hostEPs[1] {
+		t.Fatalf("configured host endpoints must be tried first, got %v", list)
+	}
+	// Tried and excluded endpoints stay out even when they come from config.
+	list, _ = planCandidatesExtra(core.EffectPlanCandidates{
+		Mode: domain.SearchBootstrap, Count: 2,
+		Exclude: []string{hostEPs[0]}, Tried: []string{hostEPs[1]},
+	}, s, rand.New(rand.NewSource(5)), hostEPs)
+	if indexOf(list, hostEPs[0]) >= 0 || indexOf(list, hostEPs[1]) >= 0 {
+		t.Fatalf("excluded/tried configured endpoint appeared: %v", list)
+	}
+}
+
+func TestPlanUsesConfiguredHostEvenWithoutScanUniverse(t *testing.T) {
+	s := settings.Settings{}
+	hostEPs := []string{"203.0.113.7:1701"}
+	list, ex := planCandidatesExtra(core.EffectPlanCandidates{Mode: domain.SearchEmergency, Count: 3}, s, rand.New(rand.NewSource(5)), hostEPs)
+	if ex || len(list) != 1 || list[0] != hostEPs[0] {
+		t.Fatalf("configured host must be planned without scan pools, got list=%v ex=%v", list, ex)
+	}
+	// Background stays a random scan batch and does not add configured hosts.
+	bg, ex := planCandidatesExtra(core.EffectPlanCandidates{Mode: domain.SearchBackground, Count: 3}, plannerSettings(), rand.New(rand.NewSource(5)), hostEPs)
+	if ex || len(bg) == 0 || len(bg) > 3 || indexOf(bg, hostEPs[0]) >= 0 {
+		t.Fatalf("background plan must remain a random batch, got %v ex=%v", bg, ex)
+	}
+}
+
+func TestHostPortEndpointsExpandsAndValidates(t *testing.T) {
+	got := hostPortEndpoints(
+		[]string{"162.159.192.1", "bad", "172.16.0.2", "162.159.192.1"},
+		[]string{"2408", "1701", "0", "70000", "x", "2408"},
+	)
+	if len(got) != 4 {
+		t.Fatalf("expected 2 valid IPs x 2 valid ports = 4 unique endpoints, got %v", got)
+	}
+	want := map[string]bool{"162.159.192.1:2408": true, "162.159.192.1:1701": true, "172.16.0.2:2408": true, "172.16.0.2:1701": true}
+	for _, ep := range got {
+		if !want[ep] {
+			t.Fatalf("unexpected endpoint %q in %v", ep, got)
+		}
+	}
+}

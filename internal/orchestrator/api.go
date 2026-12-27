@@ -156,6 +156,9 @@ func (o *Orchestrator) UpdateSettings(p SettingsPayload) error {
 	o.cfgMu.Unlock()
 	logutil.UpdateDefaultLimits(next.LogMaxBytes, next.LogKeep)
 	o.rec.SetLimits(next.LogMaxBytes, next.LogKeep)
+	if o.hist != nil {
+		o.hist.SetLimits(next.AvailabilityMaxBytes, next.AvailabilityKeep)
+	}
 	o.engineMu.Lock()
 	o.engine.UpdateSettings(next)
 	o.engineMu.Unlock()

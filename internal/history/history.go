@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -57,9 +58,11 @@ type series struct {
 }
 
 type Store struct {
-	mu     sync.Mutex
-	dir    string
-	series map[string]*series
+	mu       sync.Mutex
+	dir      string
+	series   map[string]*series
+	maxBytes int64
+	keep     int
 }
 
 type RangeSpec struct {
@@ -176,6 +179,26 @@ func (s *Store) filePath(endpoint string) string {
 	return filepath.Join(s.dir, name)
 }
 
+// SetLimits bounds each availability history file by size and keeps the given
+// number of rotated archives (.1 .. .keep). Zero values keep the current limit.
+func (s *Store) SetLimits(maxBytes int64, keep int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if maxBytes > 0 {
+		s.maxBytes = maxBytes
+	}
+	if keep > 0 {
+		s.keep = keep
+	}
+}
+
+func (s *Store) effectiveKeep() int {
+	if s.keep > 0 {
+		return s.keep
+	}
+	return 3
+}
+
 func (s *Store) ensureLocked(endpoint string) *series {
 	if ser, ok := s.series[endpoint]; ok {
 		return ser
@@ -190,34 +213,40 @@ func (s *Store) ensureLocked(endpoint string) *series {
 
 func (s *Store) loadLocked(ser *series) {
 	path := s.filePath(ser.endpoint)
-	f, err := os.Open(path)
-	if err != nil {
-		return
+	paths := []string{path}
+	for i := 1; i <= s.effectiveKeep(); i++ {
+		paths = append(paths, path+"."+strconv.Itoa(i))
 	}
 	byTier := map[string]map[int64]bucket{}
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) == 0 {
+	for _, p := range paths {
+		f, err := os.Open(p)
+		if err != nil {
 			continue
 		}
-		var rec diskRecord
-		if err := json.Unmarshal(line, &rec); err != nil {
-			continue
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		for sc.Scan() {
+			line := bytes.TrimSpace(sc.Bytes())
+			if len(line) == 0 {
+				continue
+			}
+			var rec diskRecord
+			if err := json.Unmarshal(line, &rec); err != nil {
+				continue
+			}
+			if _, ok := tierDur[rec.Tier]; !ok {
+				continue
+			}
+			if byTier[rec.Tier] == nil {
+				byTier[rec.Tier] = map[int64]bucket{}
+			}
+			byTier[rec.Tier][rec.Start] = bucket{
+				Start: rec.Start, Probes: rec.Probes, OK: rec.OK,
+				Sum: rec.Sum, Max: rec.Max, Min: rec.Min, written: true,
+			}
 		}
-		if _, ok := tierDur[rec.Tier]; !ok {
-			continue
-		}
-		if byTier[rec.Tier] == nil {
-			byTier[rec.Tier] = map[int64]bucket{}
-		}
-		byTier[rec.Tier][rec.Start] = bucket{
-			Start: rec.Start, Probes: rec.Probes, OK: rec.OK,
-			Sum: rec.Sum, Max: rec.Max, Min: rec.Min, written: true,
-		}
+		_ = f.Close()
 	}
-	_ = f.Close()
 	var earliest int64
 	for _, tier := range tierOrder {
 		m := byTier[tier]
@@ -263,6 +292,9 @@ func (s *Store) compactLocked(ser *series) {
 	path := s.filePath(ser.endpoint)
 	if buf.Len() == 0 {
 		_ = os.Remove(path)
+		for i := 1; i <= s.effectiveKeep(); i++ {
+			_ = os.Remove(path + "." + strconv.Itoa(i))
+		}
 		return
 	}
 	tmp := path + ".tmp"
@@ -272,6 +304,12 @@ func (s *Store) compactLocked(ser *series) {
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		log.Printf("history compact: %v", err)
+		return
+	}
+	// The compacted main file already contains the merged tiers from every
+	// archive read above; archives are no longer needed.
+	for i := 1; i <= s.effectiveKeep(); i++ {
+		_ = os.Remove(path + "." + strconv.Itoa(i))
 	}
 }
 
@@ -280,13 +318,32 @@ func (s *Store) appendRecord(ser *series, tier string, b bucket) {
 		return
 	}
 	path := s.filePath(ser.endpoint)
+	line, err := json.Marshal(diskRecord{Tier: tier, Start: b.Start, Probes: b.Probes, OK: b.OK, Sum: b.Sum, Max: b.Max, Min: b.Min})
+	if err != nil {
+		return
+	}
+	line = append(line, '\n')
+	if s.maxBytes > 0 {
+		if st, err := os.Stat(path); err == nil && st.Size()+int64(len(line)) > s.maxBytes {
+			s.rotateFileLocked(path)
+		}
+	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
 	if err != nil {
 		log.Printf("history append: %v", err)
 		return
 	}
 	defer f.Close()
-	_ = json.NewEncoder(f).Encode(diskRecord{Tier: tier, Start: b.Start, Probes: b.Probes, OK: b.OK, Sum: b.Sum, Max: b.Max, Min: b.Min})
+	_, _ = f.Write(line)
+}
+
+// rotateFileLocked shifts path to path.1 and keeps at most keep archives.
+func (s *Store) rotateFileLocked(path string) {
+	keep := s.effectiveKeep()
+	for i := keep; i >= 2; i-- {
+		_ = os.Rename(path+"."+strconv.Itoa(i-1), path+"."+strconv.Itoa(i))
+	}
+	_ = os.Rename(path, path+".1")
 }
 
 func (s *Store) Add(at time.Time, endpoint string, ok bool, delayMS int) {

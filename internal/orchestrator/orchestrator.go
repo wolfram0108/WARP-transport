@@ -106,6 +106,8 @@ func New(version string) (*Orchestrator, error) {
 	if herr != nil {
 		log.Printf("history disabled: %v", herr)
 		hist = nil
+	} else {
+		hist.SetLimits(s.AvailabilityMaxBytes, s.AvailabilityKeep)
 	}
 
 	// Startup ownership inspection and cleanup of our own leftovers.

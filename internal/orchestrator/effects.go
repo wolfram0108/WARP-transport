@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	mathrand "math/rand"
 	"time"
 
 	"warp-transport/internal/core"
@@ -11,6 +12,7 @@ import (
 	"warp-transport/internal/kernelnet"
 	"warp-transport/internal/meow"
 	"warp-transport/internal/provision"
+	"warp-transport/internal/settings"
 	"warp-transport/internal/wprobe"
 )
 
@@ -38,8 +40,20 @@ func (o *Orchestrator) executeEffects(ctx context.Context, effects []core.Effect
 			}
 		case core.EffectPlanCandidates:
 			s := o.getSettings()
-			list, exhausted := planCandidates(e, s, o.currentRNG())
-			o.post(core.EvCandidatesPlanned{SearchID: e.SearchID, Endpoints: list, Exhausted: exhausted})
+			// DNS resolution for the configured endpoint host must not stall
+			// the single state loop; the plan carries its search ID so a stale
+			// result after cancellation is ignored by the core.
+			o.wg.Add(1)
+			go func(e core.EffectPlanCandidates, s settings.Settings) {
+				defer o.wg.Done()
+				hostEndpoints := resolveConfiguredEndpoints(ctx, s)
+				rng := mathrand.New(mathrand.NewSource(time.Now().UnixNano()))
+				list, exhausted := planCandidatesExtra(e, s, rng, hostEndpoints)
+				if ctx.Err() != nil {
+					return
+				}
+				o.post(core.EvCandidatesPlanned{SearchID: e.SearchID, Endpoints: list, Exhausted: exhausted})
+			}(e, s)
 		case core.EffectCancelSearch:
 			o.cancelProbe(e.SearchID)
 		case core.EffectProvisionProfile:

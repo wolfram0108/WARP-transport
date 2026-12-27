@@ -54,7 +54,7 @@ type Provider struct {
 
 // NewProvider builds a provider from settings with the default registry.
 func NewProvider(s settings.Settings) *Provider {
-	strategies := DefaultStrategies(s.ProxyPort)
+	strategies := StrategiesForControlPlane(s.ControlPlane, s.ProxyPort)
 	timeout := time.Duration(s.ProvisionTimeoutSeconds) * time.Second
 	if timeout <= 0 {
 		timeout = 25 * time.Second
@@ -77,18 +77,34 @@ func (p *Provider) Provision(ctx context.Context, role domain.ProfileRole, confi
 	if timeout <= 0 {
 		timeout = 25 * time.Second
 	}
+	attempts := p.Settings.ProvisionAttempts
+	if attempts <= 0 {
+		attempts = 1
+	}
 	var last error
-	for _, st := range p.Strategies {
-		if ctx.Err() != nil {
-			return domain.Profile{}, "", &Error{Class: ClassCanceled, Detail: ctx.Err().Error()}
+	for try := 0; try < attempts; try++ {
+		allTimedOut := true
+		for _, st := range p.Strategies {
+			if ctx.Err() != nil {
+				return domain.Profile{}, "", &Error{Class: ClassCanceled, Detail: ctx.Err().Error()}
+			}
+			attemptCtx, cancel := context.WithTimeout(ctx, timeout)
+			profile, err := p.attempt(attemptCtx, role, configVersion, st)
+			timedOut := attemptCtx.Err() == context.DeadlineExceeded
+			cancel()
+			if err == nil {
+				return profile, st.ID, nil
+			}
+			if !timedOut {
+				allTimedOut = false
+			}
+			last = err
 		}
-		attemptCtx, cancel := context.WithTimeout(ctx, timeout)
-		profile, err := p.attempt(attemptCtx, role, configVersion, st)
-		cancel()
-		if err == nil {
-			return profile, st.ID, nil
+		// A pass where every strategy timed out means the path is dead right
+		// now; repeating the whole registry would only multiply the wait.
+		if allTimedOut {
+			break
 		}
-		last = err
 	}
 	if last == nil {
 		last = errors.New("no strategy succeeded")
