@@ -14,28 +14,34 @@ var uuidRE = regexp.MustCompile(`^[0-9a-fA-F-]{8,64}$`)
 
 // Link is a parsed VLESS Reality link. Contains credentials.
 type Link struct {
-	Host string
-	Port int
-	UUID string
-	Flow string
-	SNI  string
-	FP   string
-	PBK  string
-	SID  string
+	Host     string
+	Port     int
+	UUID     string
+	Flow     string
+	SNI      string
+	FP       string
+	PBK      string
+	SID      string
+	Security string
+	Insecure bool
 }
 
 // PublicInfo is the non-secret part of a link shown to the UI.
 type PublicInfo struct {
-	Host string
-	Port int
-	Flow string
+	Host     string
+	Port     int
+	Flow     string
+	Security string
+	Insecure bool
 }
 
 // Public returns only non-secret fields.
-func (l Link) Public() PublicInfo { return PublicInfo{Host: l.Host, Port: l.Port, Flow: l.Flow} }
+func (l Link) Public() PublicInfo {
+	return PublicInfo{Host: l.Host, Port: l.Port, Flow: l.Flow, Security: l.Security, Insecure: l.Insecure}
+}
 
-// Parse validates the link shape required by the WARP transport: Reality TLS,
-// TCP/raw transport, optionally VLESS Vision flow.
+// Parse validates the link shape required by the WARP transport: Reality or
+// plain TLS over TCP/raw, optionally VLESS Vision flow.
 func Parse(raw string) (Link, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -57,8 +63,9 @@ func Parse(raw string) (Link, error) {
 		return Link{}, errors.New("в VLESS-ссылке не указан корректный порт")
 	}
 	q := u.Query()
-	if q.Get("security") != "reality" {
-		return Link{}, errors.New("нужна VLESS-ссылка с security=reality")
+	security := q.Get("security")
+	if security != "reality" && security != "tls" {
+		return Link{}, errors.New("нужна VLESS-ссылка с security=reality или security=tls")
 	}
 	if flow := q.Get("flow"); flow != "" && flow != "xtls-rprx-vision" {
 		return Link{}, errors.New("поддерживается только flow=xtls-rprx-vision или пустой flow")
@@ -69,8 +76,11 @@ func Parse(raw string) (Link, error) {
 	}
 	sni := q.Get("sni")
 	pbk := q.Get("pbk")
-	if sni == "" || pbk == "" {
-		return Link{}, errors.New("в VLESS-ссылке нет sni или pbk для Reality")
+	if sni == "" {
+		return Link{}, errors.New("в VLESS-ссылке нет sni")
+	}
+	if security == "reality" && pbk == "" {
+		return Link{}, errors.New("в VLESS-ссылке нет pbk для Reality")
 	}
 	fp := q.Get("fp")
 	if fp == "" {
@@ -78,6 +88,7 @@ func Parse(raw string) (Link, error) {
 	}
 	return Link{
 		Host: host, Port: port, UUID: u.User.Username(), Flow: q.Get("flow"),
-		SNI: sni, FP: fp, PBK: pbk, SID: q.Get("sid"),
+		SNI: sni, FP: fp, PBK: pbk, SID: q.Get("sid"), Security: security,
+		Insecure: q.Get("allowInsecure") == "1" || q.Get("insecure") == "1",
 	}, nil
 }

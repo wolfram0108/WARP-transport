@@ -63,9 +63,15 @@ func RenderYAML(links []domain.VLESSLink, proxyPort int, apiController string) (
 		w("    tls: true\n")
 		w("    servername: %s\n", yamlScalar(link.SNI))
 		w("    client-fingerprint: %s\n", yamlScalar(link.FP))
-		w("    reality-opts:\n")
-		w("      public-key: %s\n", yamlScalar(link.PBK))
-		w("      short-id: %s\n", yamlScalar(link.SID))
+		if link.Security == "tls" {
+			if link.Insecure {
+				w("    skip-cert-verify: true\n")
+			}
+		} else {
+			w("    reality-opts:\n")
+			w("      public-key: %s\n", yamlScalar(link.PBK))
+			w("      short-id: %s\n", yamlScalar(link.SID))
+		}
 		// Per-node mark routes only this exit's sockets through its WARP slot.
 		w("    routing-mark: %d\n", s.FWMark())
 	}
