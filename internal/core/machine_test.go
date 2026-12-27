@@ -886,3 +886,122 @@ func TestStopCancelsSearchAndLateProbeResultIsIgnored(t *testing.T) {
 		t.Fatalf("machine must be stopped")
 	}
 }
+
+func TestStopDuringOpeningClosesPartiallyOpenedSession(t *testing.T) {
+	h := newHarness(t, false, false)
+	fx := h.driveBootstrap([]string{"ep1:2408", "ep2:2408", "ep3:2408"}, []int{100, 100, 100})
+	openA := firstOpen(fx, domain.SlotA)
+	if openA == nil {
+		t.Fatalf("expected open for slot A after bootstrap")
+	}
+	if h.slot(domain.SlotA).State != domain.StateOpening {
+		t.Fatalf("precondition: A must be Opening, got %s", h.slot(domain.SlotA).State)
+	}
+	fx = h.apply(EvCmdStop{At: h.at(time.Second)})
+	closeFx := effectsOfType[EffectCloseSession](fx)
+	var closeA *EffectCloseSession
+	for i := range closeFx {
+		if closeFx[i].Slot == domain.SlotA {
+			closeA = &closeFx[i]
+		}
+	}
+	if closeA == nil {
+		t.Fatalf("stop during Opening must request CloseSession, got %#v", fx)
+	}
+	if h.slot(domain.SlotA).State != domain.StateClosing {
+		t.Fatalf("A must be Closing after stop during Opening, got %s", h.slot(domain.SlotA).State)
+	}
+	// A late SlotOpened from the abandoned open must be ignored.
+	h.apply(EvSlotOpened{At: h.at(time.Second), OpID: openA.OpID, Slot: domain.SlotA, Gen: openA.Gen})
+	if h.slot(domain.SlotA).State != domain.StateClosing {
+		t.Fatalf("late SlotOpened must not resurrect a closing slot, got %s", h.slot(domain.SlotA).State)
+	}
+	fx = h.apply(EvSlotClosed{At: h.at(time.Second), OpID: closeA.OpID, Slot: domain.SlotA, Gen: closeA.Gen})
+	if h.slot(domain.SlotA).State != domain.StateEmpty {
+		t.Fatalf("confirmed close must reach Empty, got %s", h.slot(domain.SlotA).State)
+	}
+}
+
+func TestOpenFailedGoesThroughClosingToEmpty(t *testing.T) {
+	h := newHarness(t, false, false)
+	fx := h.driveBootstrap([]string{"ep1:2408", "ep2:2408", "ep3:2408"}, []int{100, 100, 100})
+	openA := firstOpen(fx, domain.SlotA)
+	if openA == nil {
+		t.Fatalf("expected open for A")
+	}
+	fx = h.apply(EvSlotOpenFailed{At: h.at(time.Second), OpID: openA.OpID, Slot: domain.SlotA, Gen: openA.Gen, Reason: "open_failed"})
+	if h.slot(domain.SlotA).State != domain.StateClosing {
+		t.Fatalf("OpenFailed must go to Closing, got %s", h.slot(domain.SlotA).State)
+	}
+	closeFx := effectsOfType[EffectCloseSession](fx)
+	if len(closeFx) == 0 || closeFx[0].Slot != domain.SlotA {
+		t.Fatalf("OpenFailed must request CloseSession for cleanup")
+	}
+	if h.m.endpoints[openA.Endpoint] == nil || h.m.endpoints[openA.Endpoint].WFails == 0 {
+		t.Fatalf("failed endpoint must be recorded in quarantine")
+	}
+	fx = h.apply(EvSlotClosed{At: h.at(time.Second), OpID: closeFx[0].OpID, Slot: domain.SlotA, Gen: closeFx[0].Gen})
+	if h.slot(domain.SlotA).State == domain.StateEmpty {
+		// No pooled lead available: fully settled in Empty.
+	} else if h.slot(domain.SlotA).State == domain.StateOpening {
+		// A different pooled lead may start immediately; it must not reuse the failed endpoint.
+		open2 := firstOpen(fx, domain.SlotA)
+		if open2 == nil || open2.Endpoint == openA.Endpoint {
+			t.Fatalf("reopened slot must use a different endpoint than the failed one, got %#v", fx)
+		}
+	} else {
+		t.Fatalf("after OpenFailed cleanup slot must be Empty or Opening a new lead, got %s", h.slot(domain.SlotA).State)
+	}
+}
+
+func TestCloseFailureRetriesAfterBackoff(t *testing.T) {
+	h := setupActiveAndStandby(t)
+	fx := h.apply(EvCmdDeletePrimary{At: h.at(time.Second)})
+	sel := firstSelect(fx)
+	if sel == nil {
+		t.Fatalf("delete primary must start selector switch")
+	}
+	fx = h.apply(EvSelectorApplied{At: h.at(time.Second), OpID: sel.OpID, Slot: sel.Slot, Gen: sel.Gen})
+	// Old active A is now draining; complete drain to Closing.
+	genA := h.slot(domain.SlotA).Generation
+	fx = h.apply(EvDrainCompleted{At: h.at(time.Second), Slot: domain.SlotA, Gen: genA, Mode: domain.DrainGraceful})
+	closeFx := effectsOfType[EffectCloseSession](fx)
+	if len(closeFx) == 0 {
+		t.Fatalf("expected CloseSession after drain")
+	}
+	firstOp := closeFx[0].OpID
+	fx = h.apply(EvSlotCloseFailed{At: h.at(time.Second), OpID: firstOp, Slot: domain.SlotA, Gen: genA, Reason: "busy"})
+	if h.slot(domain.SlotA).State != domain.StateClosing {
+		t.Fatalf("CloseFailed must stay Closing, got %s", h.slot(domain.SlotA).State)
+	}
+	if len(effectsOfType[EffectCloseSession](fx)) != 0 {
+		t.Fatalf("retry must wait for backoff, not loop immediately")
+	}
+	// Tick before the retry period: still no new close attempt.
+	fx = h.apply(EvTick{Now: h.at(time.Second)})
+	if len(effectsOfType[EffectCloseSession](fx)) != 0 {
+		t.Fatalf("close retry fired before backoff elapsed")
+	}
+	// Tick after CloseRetry (2s in test params): a new CloseSession attempt.
+	fx = h.apply(EvTick{Now: h.at(3 * time.Second)})
+	retries := effectsOfType[EffectCloseSession](fx)
+	var retry *EffectCloseSession
+	for i := range retries {
+		if retries[i].Slot == domain.SlotA {
+			retry = &retries[i]
+		}
+	}
+	if retry == nil {
+		t.Fatalf("closing slot must retry CloseSession after backoff, got %#v", fx)
+	}
+	if retry.OpID == firstOp {
+		t.Fatalf("retry must be a new operation")
+	}
+	fx = h.apply(EvSlotClosed{At: h.at(time.Second), OpID: retry.OpID, Slot: domain.SlotA, Gen: retry.Gen})
+	if h.slot(domain.SlotA).State == domain.StateClosing {
+		t.Fatalf("successful retry must leave Closing, got %s", h.slot(domain.SlotA).State)
+	}
+	if h.slot(domain.SlotA).State != domain.StateEmpty && h.slot(domain.SlotA).State != domain.StateOpening {
+		t.Fatalf("after cleanup slot must be Empty or Opening a replacement, got %s", h.slot(domain.SlotA).State)
+	}
+}
