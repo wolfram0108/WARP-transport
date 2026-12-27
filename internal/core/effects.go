@@ -9,19 +9,20 @@ import (
 // Params are the tuning values of the pure decision core. Every value is
 // supplied from configuration; none is a hidden constant in transition logic.
 type Params struct {
-	ProbePeriod           time.Duration
-	FailThresholdW        int
-	FailThresholdV        int
-	QuarantineBase        time.Duration
-	QuarantineMax         time.Duration
-	CandidateTTL          time.Duration
-	BootstrapTarget       int
-	BootstrapDeadline     time.Duration
-	BackgroundBatch       int
-	CloseRetry            time.Duration
-	DrainTimeout          time.Duration
-	ProvisionRetry        time.Duration
-	VMaxLatencyMS         int
+	ProbePeriod       time.Duration
+	FailThresholdW    int
+	FailThresholdV    int
+	QuarantineBase    time.Duration
+	QuarantineMax     time.Duration
+	CandidateTTL      time.Duration
+	BootstrapTarget   int
+	BootstrapDeadline time.Duration
+	BackgroundBatch   int
+	CloseRetry        time.Duration
+	DrainTimeout      time.Duration
+	ProvisionRetry    time.Duration
+	VMaxLatencyMS     int
+	VSwitchCooldown   time.Duration
 }
 
 func (p Params) withDefaults() Params {
@@ -107,7 +108,7 @@ type EvTick struct{ Now time.Time }
 
 // EvCoreReady / EvCoreExit report engine process readiness.
 type EvCoreReady struct {
-	At time.Time
+	At  time.Time
 	Pid int
 }
 type EvCoreExit struct {
@@ -198,7 +199,7 @@ type EvDrainCompleted struct {
 
 // Discovery events.
 type EvCandidatesPlanned struct {
-	SearchID string
+	SearchID  string
 	Endpoints []string
 	Exhausted bool
 }
@@ -305,45 +306,45 @@ type EffectSaveProfiles struct {
 	Bundle domain.ProfileBundle
 }
 
-func (EvCmdStart) event()              {}
-func (EvCmdStop) event()               {}
-func (EvCmdSwitchToReserve) event()    {}
-func (EvCmdDeletePrimary) event()      {}
-func (EvCmdDeleteReserve) event()      {}
-func (EvCmdReplaceReserve) event()     {}
-func (EvCmdRefreshProfiles) event()    {}
-func (EvCmdRestoreProfiles) event()    {}
-func (EvVlessLinksChanged) event()     {}
-func (EvTick) event()                  {}
-func (EvCoreReady) event()             {}
-func (EvCoreExit) event()              {}
-func (EvSlotOpened) event()            {}
-func (EvSlotOpenFailed) event()        {}
-func (EvSlotClosed) event()            {}
-func (EvSlotCloseFailed) event()       {}
-func (EvWarpObserved) event()          {}
-func (EvVlessObserved) event()         {}
-func (EvSelectorApplied) event()       {}
-func (EvSelectorRejected) event()      {}
-func (EvDrainStarted) event()          {}
-func (EvDrainCompleted) event()        {}
-func (EvCandidatesPlanned) event()     {}
-func (EvCandidateVerified) event()     {}
-func (EvCandidateFailed) event()       {}
-func (EvProvisionResult) event()       {}
-func (EvOwnershipConflict) event()     {}
+func (EvCmdStart) event()           {}
+func (EvCmdStop) event()            {}
+func (EvCmdSwitchToReserve) event() {}
+func (EvCmdDeletePrimary) event()   {}
+func (EvCmdDeleteReserve) event()   {}
+func (EvCmdReplaceReserve) event()  {}
+func (EvCmdRefreshProfiles) event() {}
+func (EvCmdRestoreProfiles) event() {}
+func (EvVlessLinksChanged) event()  {}
+func (EvTick) event()               {}
+func (EvCoreReady) event()          {}
+func (EvCoreExit) event()           {}
+func (EvSlotOpened) event()         {}
+func (EvSlotOpenFailed) event()     {}
+func (EvSlotClosed) event()         {}
+func (EvSlotCloseFailed) event()    {}
+func (EvWarpObserved) event()       {}
+func (EvVlessObserved) event()      {}
+func (EvSelectorApplied) event()    {}
+func (EvSelectorRejected) event()   {}
+func (EvDrainStarted) event()       {}
+func (EvDrainCompleted) event()     {}
+func (EvCandidatesPlanned) event()  {}
+func (EvCandidateVerified) event()  {}
+func (EvCandidateFailed) event()    {}
+func (EvProvisionResult) event()    {}
+func (EvOwnershipConflict) event()  {}
 
-func (EffectOpenSession) effect()       {}
-func (EffectCloseSession) effect()      {}
-func (EffectVerifySession) effect()     {}
-func (EffectVerifyVless) effect()       {}
-func (EffectSelectSlot) effect()        {}
-func (EffectDrain) effect()             {}
-func (EffectPlanCandidates) effect()    {}
-func (EffectProbeCandidate) effect()    {}
-func (EffectCancelSearch) effect()      {}
-func (EffectProvisionProfile) effect()  {}
-func (EffectSaveProfiles) effect()      {}
+func (EffectOpenSession) effect()      {}
+func (EffectCloseSession) effect()     {}
+func (EffectVerifySession) effect()    {}
+func (EffectVerifyVless) effect()      {}
+func (EffectSelectSlot) effect()       {}
+func (EffectDrain) effect()            {}
+func (EffectPlanCandidates) effect()   {}
+func (EffectProbeCandidate) effect()   {}
+func (EffectCancelSearch) effect()     {}
+func (EffectProvisionProfile) effect() {}
+func (EffectSaveProfiles) effect()     {}
 
 // JournalEntry is a structured diagnostic record produced by the core.
 type JournalEntry struct {

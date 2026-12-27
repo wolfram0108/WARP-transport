@@ -41,31 +41,33 @@ type Machine struct {
 	params Params
 	now    time.Time
 
-	epoch       uint64
-	running     bool
-	autostart   bool
-	slots       map[domain.SlotID]*domain.Slot
-	pool        []domain.Candidate
-	endpoints   map[string]*domain.EndpointRecord
-	vless       []domain.VLESSLink
-	profiles    map[domain.ProfileRole]*domain.Profile
-	pending     map[domain.ProfileRole]*domain.Profile
-	retired     map[domain.ProfileRole][]domain.Profile
-	coreReady   bool
-	coreGen     uint64
-	nextOp      uint64
-	nextSearch  uint64
+	epoch      uint64
+	running    bool
+	autostart  bool
+	slots      map[domain.SlotID]*domain.Slot
+	pool       []domain.Candidate
+	endpoints  map[string]*domain.EndpointRecord
+	vless      []domain.VLESSLink
+	profiles   map[domain.ProfileRole]*domain.Profile
+	pending    map[domain.ProfileRole]*domain.Profile
+	retired    map[domain.ProfileRole][]domain.Profile
+	coreReady  bool
+	coreGen    uint64
+	nextOp     uint64
+	nextSearch uint64
 
-	openOps     map[domain.SlotID]uint64
-	closeOps    map[domain.SlotID]uint64
-	wOps        map[domain.SlotID]uint64
-	vOps        map[domain.SlotID]uint64
-	drainOps    map[domain.SlotID]uint64
-	selectorOps map[uint64]selectorIntent
+	openOps           map[domain.SlotID]uint64
+	closeOps          map[domain.SlotID]uint64
+	wOps              map[domain.SlotID]uint64
+	vOps              map[domain.SlotID]uint64
+	vSlowStreak       map[domain.SlotID]int
+	lastQualitySwitch time.Time
+	drainOps          map[domain.SlotID]uint64
+	selectorOps       map[uint64]selectorIntent
 
-	nextW          map[domain.SlotID]time.Time
-	nextV          map[domain.SlotID]time.Time
-	closeRetryAt   map[domain.SlotID]time.Time
+	nextW           map[domain.SlotID]time.Time
+	nextV           map[domain.SlotID]time.Time
+	closeRetryAt    map[domain.SlotID]time.Time
 	selectorRetryAt time.Time
 
 	provOps      map[uint64]domain.ProfileRole
@@ -81,7 +83,7 @@ type Machine struct {
 	searchRetryAt  time.Time
 	bootstrapOrder []string
 
-	rotationEndpoint map[domain.SlotID]string
+	rotationEndpoint  map[domain.SlotID]string
 	openingProfileGen map[domain.SlotID]uint64
 
 	journal []JournalEntry
@@ -96,15 +98,15 @@ func NewMachine(p Params, seed Seed, profiles domain.ProfileBundle, now time.Tim
 		params: p, now: now,
 		epoch: seed.Epoch, running: seed.Running, autostart: seed.Autostart,
 		slots: map[domain.SlotID]*domain.Slot{}, endpoints: map[string]*domain.EndpointRecord{},
-		vless: append([]domain.VLESSLink(nil), seed.Vless...),
+		vless:    append([]domain.VLESSLink(nil), seed.Vless...),
 		profiles: map[domain.ProfileRole]*domain.Profile{}, pending: map[domain.ProfileRole]*domain.Profile{},
 		retired: map[domain.ProfileRole][]domain.Profile{},
 		openOps: map[domain.SlotID]uint64{}, closeOps: map[domain.SlotID]uint64{},
 		wOps: map[domain.SlotID]uint64{}, vOps: map[domain.SlotID]uint64{}, drainOps: map[domain.SlotID]uint64{},
 		selectorOps: map[uint64]selectorIntent{},
-		nextW: map[domain.SlotID]time.Time{}, nextV: map[domain.SlotID]time.Time{},
+		nextW:       map[domain.SlotID]time.Time{}, nextV: map[domain.SlotID]time.Time{},
 		closeRetryAt: map[domain.SlotID]time.Time{},
-		provOps: map[uint64]domain.ProfileRole{}, provInFlight: map[domain.ProfileRole]bool{},
+		provOps:      map[uint64]domain.ProfileRole{}, provInFlight: map[domain.ProfileRole]bool{},
 		provReason: map[domain.ProfileRole]string{}, provRetryAt: map[domain.ProfileRole]time.Time{},
 		provFails: map[domain.ProfileRole]int{}, provErr: map[domain.ProfileRole]string{},
 		rotationEndpoint: map[domain.SlotID]string{}, openingProfileGen: map[domain.SlotID]uint64{},
@@ -151,16 +153,16 @@ func NewMachine(p Params, seed Seed, profiles domain.ProfileBundle, now time.Tim
 
 // ---- accessors ----
 
-func (m *Machine) Params() Params               { return m.params }
-func (m *Machine) SetParams(p Params)           { m.params = p.withDefaults() }
-func (m *Machine) Now() time.Time               { return m.now }
-func (m *Machine) Running() bool                { return m.running }
-func (m *Machine) Autostart() bool              { return m.autostart }
-func (m *Machine) SetAutostart(v bool)          { m.autostart = v }
-func (m *Machine) CoreReady() bool              { return m.coreReady }
-func (m *Machine) Epoch() uint64                { return m.epoch }
-func (m *Machine) SearchError() string          { return m.searchError }
-func (m *Machine) Bootstrapped() bool           { return m.bootstrapped }
+func (m *Machine) Params() Params      { return m.params }
+func (m *Machine) SetParams(p Params)  { m.params = p.withDefaults() }
+func (m *Machine) Now() time.Time      { return m.now }
+func (m *Machine) Running() bool       { return m.running }
+func (m *Machine) Autostart() bool     { return m.autostart }
+func (m *Machine) SetAutostart(v bool) { m.autostart = v }
+func (m *Machine) CoreReady() bool     { return m.coreReady }
+func (m *Machine) Epoch() uint64       { return m.epoch }
+func (m *Machine) SearchError() string { return m.searchError }
+func (m *Machine) Bootstrapped() bool  { return m.bootstrapped }
 
 // CanRestore reports whether any role has a retired profile to roll back to.
 func (m *Machine) CanRestore() bool {
@@ -1074,6 +1076,14 @@ func (m *Machine) onVlessObserved(e EvVlessObserved, effects *[]Effect) {
 		sl.VReason = reasonVSlow
 		e.Reason = reasonVSlow
 	}
+	if m.vSlowStreak == nil {
+		m.vSlowStreak = map[domain.SlotID]int{}
+	}
+	if e.OK && e.Reason == reasonVSlow {
+		m.vSlowStreak[e.Slot]++
+	} else {
+		m.vSlowStreak[e.Slot] = 0
+	}
 	// Journal and transitions must reflect the effective result after quality filtering.
 	m.journalEvent("v_check", map[string]any{"slot": string(e.Slot), "generation": e.Gen, "ok": e.OK, "latency_ms": e.LatencyMS, "reason": e.Reason, "link_id": e.LinkID})
 
@@ -1839,14 +1849,15 @@ func (m *Machine) reconcile(effects *[]Effect) {
 	}
 	// Auto-promote a healthy Standby when no Active exists.
 	if !m.selectorInFlight() {
-		if _, a := m.activeSlot(); a == nil {
+		if activeID, a := m.activeSlot(); a == nil {
 			if s, st := m.findStandbyHealthy(); st != nil {
 				m.beginSwitch(s, "", domain.DrainForced, "auto_promote", effects)
 			}
-		} else if limit := m.params.VMaxLatencyMS; limit > 0 && a.W == domain.CheckOK && a.V == domain.CheckOK && a.VLatencyMS > limit {
+		} else if limit := m.params.VMaxLatencyMS; limit > 0 && a.W == domain.CheckOK && a.V == domain.CheckOK && a.VLatencyMS > limit &&
+			m.vSlowStreak[activeID] >= m.params.FailThresholdV &&
+			m.now.Sub(m.lastQualitySwitch) >= m.params.VSwitchCooldown {
 			// Proactive quality switch: keep serving from the slow Active until the
 			// selector moves to a proven-healthy faster Standby, then drain it.
-			activeID, _ := m.activeSlot()
 			for _, s := range domain.Slots() {
 				if s == activeID {
 					continue
@@ -1855,6 +1866,9 @@ func (m *Machine) reconcile(effects *[]Effect) {
 				if cand.State == domain.StateStandby && cand.W == domain.CheckOK && cand.V == domain.CheckOK &&
 					cand.VLatencyMS > 0 && cand.VLatencyMS <= limit {
 					m.beginSwitch(s, activeID, domain.DrainGraceful, "v_latency", effects)
+					m.lastQualitySwitch = m.now
+					m.vSlowStreak[s] = 0
+					m.vSlowStreak[activeID] = 0
 					break
 				}
 			}

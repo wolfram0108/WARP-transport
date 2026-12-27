@@ -139,5 +139,6 @@ func paramsFromSettings(s settings.Settings) core.Params {
 		DrainTimeout:      sec(s.DrainTimeoutSeconds),
 		ProvisionRetry:    sec(s.ProvisionRetrySeconds),
 		VMaxLatencyMS:     s.VMaxLatencyMS,
+		VSwitchCooldown:   sec(s.VSwitchCooldownSeconds),
 	}
 }

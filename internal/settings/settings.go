@@ -31,43 +31,44 @@ const (
 type Settings struct {
 	Version string
 
-	PanelPort     int
-	ProxyPort     int
-	DNSListen     string
-	DNSListenPort int
-	DNSUpstream   string
+	PanelPort       int
+	ProxyPort       int
+	DNSListen       string
+	DNSListenPort   int
+	DNSUpstream     string
 	DNSUpstreamPort int
 
-	MTU                   int
-	CheckIntervalSeconds  int
-	FailThreshold         int
-	FailThresholdV        int
-	ProvisionRetrySeconds int
-	ProvisionAttempts     int
+	MTU                     int
+	CheckIntervalSeconds    int
+	FailThreshold           int
+	FailThresholdV          int
+	ProvisionRetrySeconds   int
+	ProvisionAttempts       int
 	ProvisionRefreshSeconds int
 	ProvisionTimeoutSeconds int
 
-	ProbeHealthURL      string
-	ProbeSpeedURL       string
-	ProbeTargets        []string
-	ProbeTimeoutSeconds int
-	VProbeTimeoutSeconds int
-	VMaxLatencyMS        int
+	ProbeHealthURL          string
+	ProbeSpeedURL           string
+	ProbeTargets            []string
+	ProbeTimeoutSeconds     int
+	VProbeTimeoutSeconds    int
+	VMaxLatencyMS           int
+	VSwitchCooldownSeconds  int
 	ProbeDialTimeoutSeconds int
 
-	WarpEndpointHost string
+	WarpEndpointHost  string
 	WarpEndpointPorts string
-	WarpScanPools    string
-	WarpScanPorts    string
+	WarpScanPools     string
+	WarpScanPorts     string
 
 	// Research parameters: start hypotheses, measured on client1/client2.
-	CandidateTTLSeconds    int
-	QuarantineBaseSeconds  int
-	QuarantineMaxSeconds   int
-	DrainTimeoutSeconds    int
-	CloseRetrySeconds      int
-	SearchBatchSize        int
-	BootstrapTarget       int
+	CandidateTTLSeconds      int
+	QuarantineBaseSeconds    int
+	QuarantineMaxSeconds     int
+	DrainTimeoutSeconds      int
+	CloseRetrySeconds        int
+	SearchBatchSize          int
+	BootstrapTarget          int
 	BootstrapDeadlineSeconds int
 
 	LogMaxBytes          int64
@@ -87,9 +88,9 @@ type Settings struct {
 	CFUserAgent     string
 	CFClientVersion string
 
-	MeowBinary        string
+	MeowBinary         string
 	ClashAPIController string
-	MeowDir           string
+	MeowDir            string
 
 	ControlPlane []string
 }
@@ -199,6 +200,7 @@ func Save(s Settings) error {
 	wi("PROBE_TIMEOUT_SECONDS", s.ProbeTimeoutSeconds)
 	wi("V_PROBE_TIMEOUT_SECONDS", s.VProbeTimeoutSeconds)
 	wi("V_MAX_LATENCY_MS", s.VMaxLatencyMS)
+	wi("V_SWITCH_COOLDOWN_SECONDS", s.VSwitchCooldownSeconds)
 	wi("PROBE_DIAL_TIMEOUT_SECONDS", s.ProbeDialTimeoutSeconds)
 	w("WARP_ENDPOINT_HOST", s.WarpEndpointHost)
 	w("WARP_ENDPOINT_PORTS", s.WarpEndpointPorts)
@@ -332,6 +334,10 @@ func setValue(s Settings, k, v string) Settings {
 	case "V_MAX_LATENCY_MS":
 		if atoi > 0 {
 			s.VMaxLatencyMS = atoi
+		}
+	case "V_SWITCH_COOLDOWN_SECONDS":
+		if atoi > 0 {
+			s.VSwitchCooldownSeconds = atoi
 		}
 	case "PROBE_DIAL_TIMEOUT_SECONDS":
 		if atoi > 0 {
