@@ -283,7 +283,8 @@ func firstIPv4(sess WarpSession) string {
 }
 
 // kernelPrescreen brings up a temporary AmneziaWG interface, waits for a
-// handshake and optionally measures loss/RTT/torn with a short ping burst.
+// handshake and optionally measures loss/RTT/torn with a ping burst. It takes
+// the WARP address only when no live slot holds it, so it never shadows a slot.
 func kernelPrescreen(ctx context.Context, dev string, w *WarpFile, sess WarpSession, ep, mask string, wait time.Duration, doPing bool) handshakeInfo {
 	if w == nil {
 		return handshakeInfo{Unsupported: true, Err: "no-warp"}
@@ -320,8 +321,14 @@ func kernelPrescreen(ctx context.Context, dev string, w *WarpFile, sess WarpSess
 		return handshakeInfo{Err: "link"}
 	}
 	defer cleanup()
-	if out, err := runCmd(ctx, ipBin, "addr", "add", addr+"/32", "dev", dev); err != nil {
-		return handshakeInfo{Err: "addr:" + strings.TrimSpace(out)}
+	// Ping replies to the WARP address need that address to be local. Reuse
+	// the live slot's address when it exists; only add it to the probe
+	// interface when no live slot holds it, so temporary probes never create
+	// a duplicate local route next to a working channel.
+	if addrs, aerr := runCmd(ctx, ipBin, "-o", "-4", "addr", "show"); aerr != nil || !strings.Contains(addrs, addr+"/") {
+		if out, err := runCmd(ctx, ipBin, "addr", "add", addr+"/32", "dev", dev); err != nil {
+			return handshakeInfo{Err: "addr:" + strings.TrimSpace(out)}
+		}
 	}
 	if out, err := runCmd(ctx, ipBin, "link", "set", "dev", dev, "mtu", "1280", "up"); err != nil {
 		return handshakeInfo{Err: "up:" + strings.TrimSpace(out)}
@@ -366,17 +373,15 @@ func kernelPrescreen(ctx context.Context, dev string, w *WarpFile, sess WarpSess
 	if err != nil {
 		return info
 	}
-	// Temporary interfaces have no routes. Policy rules for the two ping
-	// targets make the burst travel through this exact interface without
-	// touching the router's main table.
+	// The probe interface carries no address; the source address is bound
+	// explicitly and policy rules send only the two ping targets through it.
 	tid := "5401"
 	if strings.HasPrefix(dev, "wtprobe") {
 		if n, e := strconv.Atoi(strings.TrimPrefix(dev, "wtprobe")); e == nil {
 			tid = strconv.Itoa(5400 + n)
 		}
 	}
-	_, _ = runCmd(ctx, ipBin, "route", "replace", "1.1.1.1/32", "dev", dev, "table", tid)
-	_, _ = runCmd(ctx, ipBin, "route", "replace", "8.8.8.8/32", "dev", dev, "table", tid)
+	_, _ = runCmd(ctx, ipBin, "route", "replace", "default", "dev", dev, "table", tid)
 	_, _ = runCmd(ctx, ipBin, "rule", "add", "pref", tid, "to", "1.1.1.1/32", "lookup", tid)
 	_, _ = runCmd(ctx, ipBin, "rule", "add", "pref", tid, "to", "8.8.8.8/32", "lookup", tid)
 	defer func() {
@@ -388,10 +393,10 @@ func kernelPrescreen(ctx context.Context, dev string, w *WarpFile, sess WarpSess
 		}
 		_, _ = runCmd(bg, ipBin, "route", "flush", "table", tid)
 	}()
-	out, _ := runCmd(ctx, pingBin, "-I", dev, "-c", "5", "-W", "1", "1.1.1.1")
+	out, _ := runCmd(ctx, pingBin, "-I", addr, "-c", "5", "-W", "1", "1.1.1.1")
 	loss, rtt, torn := parsePingOutput(out)
 	if loss >= 100 {
-		out2, _ := runCmd(ctx, pingBin, "-I", dev, "-c", "5", "-W", "1", "8.8.8.8")
+		out2, _ := runCmd(ctx, pingBin, "-I", addr, "-c", "5", "-W", "1", "8.8.8.8")
 		loss, rtt, torn = parsePingOutput(out2)
 	}
 	info.LossPct, info.RTTms, info.Torn = loss, rtt, torn
@@ -502,93 +507,6 @@ func measureEndpointWithMask(ctx context.Context, w *WarpFile, ep string, v *VLE
 	return measureEndpoint(ctx, cloneWarpWithMask(w, mask), ep, v, s)
 }
 
-func cachedFresh(res model.ChannelResult, now time.Time, ttl time.Duration) bool {
-	if !res.OK || res.Checked == "" || ttl <= 0 {
-		return false
-	}
-	t, err := time.Parse(time.RFC3339, res.Checked)
-	if err != nil {
-		return false
-	}
-	return now.Sub(t) < ttl
-}
-
-// findWorkingPorts discovers ports that answer with a real AmneziaWG handshake.
-func (d *Daemon) findWorkingPorts(ctx context.Context, w *WarpFile, sess WarpSession, mask string, anchors, ports, extPorts []string, parallel int, wait time.Duration) []string {
-	if len(anchors) == 0 || len(ports) == 0 || parallel < 1 {
-		return nil
-	}
-	type job struct{ ip, port string }
-	type res struct {
-		port string
-		info handshakeInfo
-	}
-	found := map[string]bool{}
-	var out []string
-	probeList := func(ips []string, portList []string, limit int, wtime time.Duration) {
-		if len(out) >= limit {
-			return
-		}
-		pctx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		jobs := make(chan job)
-		results := make(chan res, len(ips)*len(portList))
-		var wg sync.WaitGroup
-		workers := parallel
-		if workers > len(ips)*len(portList) {
-			workers = len(ips) * len(portList)
-		}
-		for i := 0; i < workers; i++ {
-			wg.Add(1)
-			go func(idx int) {
-				defer wg.Done()
-				for j := range jobs {
-					dev := fmt.Sprintf("wtprobe%d", idx+1)
-					info := reconPrescreen(pctx, dev, w, sess, j.ip+":"+j.port, mask, wtime, false)
-					results <- res{port: j.port, info: info}
-				}
-			}(i)
-		}
-		go func() {
-			defer close(jobs)
-			for _, ip := range ips {
-				for _, port := range portList {
-					if pctx.Err() != nil {
-						return
-					}
-					jobs <- job{ip, port}
-				}
-			}
-		}()
-		go func() {
-			wg.Wait()
-			close(results)
-		}()
-		for r := range results {
-			if r.info.Unsupported {
-				cancel()
-				return
-			}
-			if r.info.OK && !found[r.port] {
-				found[r.port] = true
-				out = append(out, r.port)
-				if len(out) >= limit {
-					cancel()
-				}
-			}
-		}
-	}
-	probeList(anchors, ports, 2, wait)
-	if len(out) == 0 {
-		extWait := wait
-		if extWait > 2*time.Second {
-			extWait = 2 * time.Second
-		}
-		probeList(anchors[:1], extPorts, 2, extWait)
-	}
-	return out
-}
-
 func minInt(a, b int) int {
 	if a < b {
 		return a
@@ -596,7 +514,8 @@ func minInt(a, b int) int {
 	return b
 }
 
-// persistMask stores a mask that was proven by a successful end-to-end probe.
+// persistMask stores a mask that was proven by a successful probe so the live
+// slot interfaces are rebuilt with the same I1 expression.
 func (d *Daemon) persistMask(mask string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -623,9 +542,11 @@ func (d *Daemon) persistMask(mask string) {
 	d.recordActionLocked("mask", "Маска AmneziaWG обновлена после успешной проверки")
 }
 
-// reconScan performs two-stage reconnaissance: cheap AmneziaWG handshake and
-// ping prescreen on temporary interfaces, then the full VLESS-chain measure.
-func (d *Daemon) reconScan(ctx context.Context, gen int, v *VLESS, warp *WarpFile, explicit []string) []model.ChannelResult {
+// reconScan discovers WARP endpoints by probing every configured pool prefix
+// and a random sample, without depending on any anchor IP being reachable.
+// A candidate is accepted on its own AmneziaWG handshake and ping burst; the
+// VLESS full-chain measure is optional ranking data and never vetoes WARP.
+func (d *Daemon) reconScan(ctx context.Context, gen int, v *VLESS, warp *WarpFile, explicit []string, measure bool) []model.ChannelResult {
 	d.mu.Lock()
 	s := d.settings
 	live := map[string]bool{}
@@ -636,12 +557,15 @@ func (d *Daemon) reconScan(ctx context.Context, gen int, v *VLESS, warp *WarpFil
 			}
 		}
 	}
-	cache := make(map[string]model.ChannelResult, len(d.channels))
-	for k, val := range d.channels {
-		cache[k] = val
+	var known []string
+	for ep, r := range d.channels {
+		if r.OK {
+			known = append(known, ep)
+		}
 	}
 	d.mu.Unlock()
-	if warp == nil || v == nil {
+	sort.Strings(known)
+	if warp == nil {
 		return nil
 	}
 	wait := time.Duration(s.WarpScanHandshakeSec) * time.Second
@@ -663,258 +587,248 @@ func (d *Daemon) reconScan(ctx context.Context, gen int, v *VLESS, warp *WarpFil
 	if !ok {
 		sess, ok = warp.Sessions["a"]
 	}
-	anchors := anchorIPs(s.WarpScanPools)
+	if !ok {
+		return nil
+	}
+	poolIPs := poolCandidates(s.WarpScanPools, s.WarpScanSample, rand.New(rand.NewSource(time.Now().UnixNano())))
 	mainPorts := splitFields(s.WarpScanPorts)
 	extPorts := splitFields(s.WarpScanPortsExt)
-	prescreenOK := false
-	var ports []string
-	if ok && len(anchors) > 0 && len(mainPorts) > 0 {
-		// A single direct probe distinguishes an unsupported kernel from
-		// a genuinely closed port or a DPI-blocked I1 mask.
-		activeIdx := -1
-	maskLoop:
-		for mi, m := range masks {
-			for _, ai := range anchors[:minInt(5, len(anchors))] {
-				first := reconPrescreen(ctx, "wtprobe0", warp, sess, ai+":"+mainPorts[0], m, wait, false)
-				if first.Unsupported {
-					prescreenOK = false
-					activeIdx = -1
-					break maskLoop
-				}
-				prescreenOK = true
-				if first.OK {
-					activeIdx = mi
-					break maskLoop
-				}
-			}
-		}
-		if activeIdx >= 0 {
-			// Put the mask that passed the probe first; subsequent stages
-			// still try the remaining masks for torn/slow candidates.
-			if activeIdx > 0 {
-				chosen := masks[activeIdx]
-				rest := append([]string{}, masks[:activeIdx]...)
-				rest = append(rest, masks[activeIdx+1:]...)
-				masks = append([]string{chosen}, rest...)
-				if chosen != s.AmneziaI1 {
-					d.persistMask(chosen)
-				}
-			}
-			ports = append(ports, mainPorts[0])
-			more := d.findWorkingPorts(ctx, warp, sess, masks[0], anchors[:minInt(3, len(anchors))], mainPorts[1:], extPorts, parallel, wait)
-			for _, p := range more {
-				dup := false
-				for _, q := range ports {
-					if p == q {
-						dup = true
-						break
-					}
-				}
-				if !dup {
-					ports = append(ports, p)
-				}
-			}
-		} else if prescreenOK {
-			more := d.findWorkingPorts(ctx, warp, sess, masks[0], anchors[:minInt(3, len(anchors))], mainPorts[1:], extPorts, parallel, wait)
-			ports = append(ports, more...)
-		}
-	}
-	var candidates []string
+
 	seen := map[string]bool{}
-	add := func(ep string) {
+	var base []string
+	addBase := func(ep string) {
 		ep = strings.TrimSpace(ep)
 		if ep == "" || seen[ep] || live[ep] {
 			return
 		}
 		seen[ep] = true
-		candidates = append(candidates, ep)
+		base = append(base, ep)
+	}
+	for _, ep := range known {
+		addBase(ep)
 	}
 	for _, ep := range explicit {
-		add(ep)
+		addBase(ep)
 	}
-	if prescreenOK {
-		rng := rand.New(rand.NewSource(time.Now().UnixNano()))
-		ips := poolCandidates(s.WarpScanPools, s.WarpScanSample, rng)
-		if len(ports) > 0 {
-			for _, ep := range endpointsFromIPs(ips, ports[:1]) {
-				add(ep)
+
+	var groups [][]string
+	if len(base) > 0 {
+		groups = append(groups, base)
+	}
+	addGroup := func(ips, ports []string) {
+		var group []string
+		for _, ep := range endpointsFromIPs(ips, ports) {
+			if seen[ep] || live[ep] {
+				continue
 			}
+			seen[ep] = true
+			group = append(group, ep)
+		}
+		if len(group) > 0 {
+			groups = append(groups, group)
 		}
 	}
-	if len(candidates) == 0 {
+	for _, port := range mainPorts {
+		addGroup(poolIPs, []string{port})
+	}
+	// Extended ports are a fallback: probe them on a small slice of the pool so
+	// a hostile network cannot multiply the search into hundreds of probes.
+	if len(extPorts) > 0 && len(poolIPs) > 0 {
+		addGroup(poolIPs[:minInt(len(poolIPs), 4)], extPorts)
+	}
+	if len(groups) == 0 {
 		return nil
 	}
-	type stage1 struct {
-		info handshakeInfo
-		mask string
+
+	stopOK := s.WarpScanStopOK
+	if stopOK <= 0 {
+		stopOK = 2
 	}
-	stage1res := map[string]stage1{}
-	if prescreenOK && ok {
-		jobs := make(chan string)
-		out := make(chan struct {
-			ep   string
-			info handshakeInfo
-			mask string
-		}, len(candidates))
-		var wg sync.WaitGroup
-		workers := minInt(parallel, len(candidates))
-		for i := 0; i < workers; i++ {
-			wg.Add(1)
-			go func(idx int) {
-				defer wg.Done()
-				dev := fmt.Sprintf("wtprobe%d", idx+1)
-				for ep := range jobs {
-					info := reconPrescreen(ctx, dev, warp, sess, ep, masks[0], wait, true)
-					usedMask := masks[0]
-					if info.OK && info.Torn && len(masks) > 1 {
-						for _, m := range masks[1:] {
-							if ctx.Err() != nil {
-								break
-							}
-							alt := reconPrescreen(ctx, dev, warp, sess, ep, m, wait, true)
-							if alt.OK && !alt.Torn {
-								info, usedMask = alt, m
-								break
-							}
+	planned := len(base) + len(poolIPs)*len(mainPorts)
+	var budgetDeadline time.Time
+	if s.WarpScanBudgetSec > 0 {
+		var cancel context.CancelFunc
+		budget := time.Duration(s.WarpScanBudgetSec) * time.Second
+		ctx, cancel = context.WithTimeout(ctx, budget)
+		defer cancel()
+		budgetDeadline = time.Now().Add(budget)
+	}
+
+	var results []model.ChannelResult
+	done := 0
+	okCount := 0
+	unsupported := false
+	for mi, mask := range masks {
+		if ctx.Err() != nil || okCount >= stopOK || unsupported {
+			break
+		}
+		maskCtx, maskCancel := context.WithCancel(ctx)
+		if !budgetDeadline.IsZero() {
+			remaining := time.Until(budgetDeadline)
+			if remaining <= 0 {
+				maskCancel()
+				break
+			}
+			// A wrong I1 mask must not consume the whole search budget.
+			slice := remaining / time.Duration(len(masks)-mi)
+			if slice <= 0 {
+				slice = remaining
+			}
+			maskCtx, maskCancel = context.WithTimeout(ctx, slice)
+		}
+		beforeOK := okCount
+		var current []model.ChannelResult
+		for _, group := range groups {
+			if maskCtx.Err() != nil || okCount >= stopOK || unsupported {
+				break
+			}
+			if end := done + len(group); end > planned {
+				planned = end
+			}
+			stageCtx, stageCancel := context.WithCancel(maskCtx)
+			jobs := make(chan string)
+			out := make(chan model.ChannelResult, parallel*2)
+			var wg sync.WaitGroup
+			workers := minInt(parallel, len(group))
+			for i := 0; i < workers; i++ {
+				wg.Add(1)
+				go func(idx int) {
+					defer wg.Done()
+					dev := fmt.Sprintf("wtprobe%d", idx+1)
+					for ep := range jobs {
+						res, unsup := prescreenOneMask(stageCtx, dev, warp, sess, ep, mask, wait)
+						if unsup {
+							res = model.ChannelResult{Endpoint: ep, Error: "unsupported", Checked: time.Now().UTC().Format(time.RFC3339)}
+						}
+						select {
+						case out <- res:
+						case <-stageCtx.Done():
+							return
 						}
 					}
-					out <- struct {
-						ep   string
-						info handshakeInfo
-						mask string
-					}{ep, info, usedMask}
-				}
-			}(i)
-		}
-		go func() {
-			defer close(jobs)
-			for _, ep := range candidates {
-				select {
-				case <-ctx.Done():
-					return
-				case jobs <- ep:
-				}
+				}(i)
 			}
-		}()
-		wg.Wait()
-		close(out)
-		for r := range out {
-			stage1res[r.ep] = stage1{info: r.info, mask: r.mask}
-		}
-	}
-	now := time.Now()
-	ttl := time.Duration(s.WarpScanCacheTTLSec) * time.Second
-	var results []model.ChannelResult
-	total := len(candidates)
-	done := 0
-	var fullList []string
-	okCount := 0
-	for _, ep := range candidates {
-		done++
-		checked := now.UTC().Format(time.RFC3339)
-		if prescreenOK {
-			st, has := stage1res[ep]
-			if has {
-				if st.info.Unsupported {
-					// Kernel became unavailable mid-scan: fall back to full measure.
-					prescreenOK = false
-				} else if !st.info.OK {
-					errCode := st.info.Err
-					if errCode == "" {
-						errCode = "handshake"
+			go func() {
+				defer close(jobs)
+				for _, ep := range group {
+					select {
+					case <-stageCtx.Done():
+						return
+					case jobs <- ep:
 					}
-					results = append(results, model.ChannelResult{Endpoint: ep, OK: false, Error: errCode, Checked: checked})
-					d.updateSearchProgress(gen, done, total, ep, "Прескрин: нет рукопожатия")
-					continue
-				} else if st.info.Torn {
-					results = append(results, model.ChannelResult{Endpoint: ep, OK: false, Error: "torn", Torn: true, LossPct: st.info.LossPct, RTTms: st.info.RTTms, Mask: st.mask, Checked: checked})
-					d.updateSearchProgress(gen, done, total, ep, "Прескрин: трафик оборвался")
-					continue
+				}
+			}()
+			go func() {
+				wg.Wait()
+				close(out)
+			}()
+			for res := range out {
+				done++
+				if res.Error == "unsupported" {
+					unsupported = true
+					stageCancel()
+				}
+				current = append(current, res)
+				note := "Прескрин: нет рукопожатия"
+				if res.OK {
+					note = "Прескрин: рукопожатие прошло"
+				}
+				d.updateSearchProgress(gen, done, planned, res.Endpoint, note)
+				if res.OK {
+					okCount++
+				}
+				if okCount >= stopOK || unsupported {
+					stageCancel()
 				}
 			}
+			stageCancel()
 		}
-		if cr, ok := cache[ep]; ok && cachedFresh(cr, now, ttl) {
-			if prescreenOK {
-				if st, has := stage1res[ep]; has {
-					cr.LossPct = st.info.LossPct
-					cr.RTTms = st.info.RTTms
-				}
-			}
-			results = append(results, cr)
-			if cr.OK {
-				okCount++
-			}
-			d.updateSearchProgress(gen, done, total, ep, "Из кэша")
-			continue
+		maskCancel()
+		results = current
+		if okCount > beforeOK || unsupported {
+			break
 		}
-		fullList = append(fullList, ep)
-		d.updateSearchProgress(gen, done, total, ep, "Кандидат прошёл прескрин")
 	}
-	sort.SliceStable(fullList, func(i, j int) bool {
-		a := stage1res[fullList[i]].info
-		b := stage1res[fullList[j]].info
+
+	if !measure || v == nil || okCount == 0 || ctx.Err() != nil {
+		return results
+	}
+	var okIdx []int
+	for i := range results {
+		if results[i].OK {
+			okIdx = append(okIdx, i)
+		}
+	}
+	sort.SliceStable(okIdx, func(i, j int) bool {
+		a, b := results[okIdx[i]], results[okIdx[j]]
 		if a.LossPct != b.LossPct {
 			return a.LossPct < b.LossPct
 		}
-		return a.RTTms < b.RTTms
+		if a.RTTms != b.RTTms {
+			return a.RTTms < b.RTTms
+		}
+		return a.Endpoint < b.Endpoint
 	})
 	maxFull := s.WarpScanMaxFull
 	if maxFull <= 0 {
 		maxFull = 6
 	}
-	stopOK := s.WarpScanStopOK
-	if stopOK <= 0 {
-		stopOK = 2
+	stopFull := s.WarpScanStopOK
+	if stopFull <= 0 {
+		stopFull = 2
 	}
-	fullDone := 0
-	for i, ep := range fullList {
-		if ctx.Err() != nil {
-			return results
-		}
-		if fullDone >= maxFull || okCount >= stopOK {
+	fullDone, fullOK := 0, 0
+	for _, idx := range okIdx {
+		if fullDone >= maxFull || fullOK >= stopFull || ctx.Err() != nil {
 			break
 		}
-		st := stage1res[ep]
-		stage := st.info
-		firstMask := st.mask
-		if firstMask == "" {
-			firstMask = masks[0]
-		}
-		res := reconMeasure(ctx, warp, ep, v, s, firstMask)
-		res = classifyChannelResult(res)
-		res.LossPct = stage.LossPct
-		res.RTTms = stage.RTTms
-		res.Mask = firstMask
-		if res.OK {
-			if firstMask != s.AmneziaI1 {
-				d.persistMask(firstMask)
-			}
-		} else if res.Torn && len(masks) > 1 {
-			for _, m := range masks {
-				if m == firstMask {
+		ep := results[idx].Endpoint
+		mask := results[idx].Mask
+		r := reconMeasure(ctx, warp, ep, v, s, mask)
+		if !r.OK && (r.Torn || isTornError(r.Error)) && len(masks) > 1 {
+			for _, alt := range masks {
+				if alt == mask || ctx.Err() != nil {
 					continue
 				}
-				if ctx.Err() != nil {
-					break
-				}
-				r2 := reconMeasure(ctx, warp, ep, v, s, m)
-				r2 = classifyChannelResult(r2)
-				r2.LossPct = stage.LossPct
-				r2.RTTms = stage.RTTms
-				r2.Mask = m
-				res = r2
+				r2 := reconMeasure(ctx, warp, ep, v, s, alt)
 				if r2.OK {
-					d.persistMask(m)
+					r = r2
+					mask = alt
+					results[idx].Mask = alt
 					break
 				}
 			}
 		}
-		results = append(results, res)
 		fullDone++
-		if res.OK {
-			okCount++
+		d.updateSearchProgress(gen, done, planned, ep, fmt.Sprintf("Полный замер %d/%d", fullDone, len(okIdx)))
+		if r.OK {
+			fullOK++
+			results[idx].SpeedMbps = r.SpeedMbps
+			results[idx].LatencyMS = r.LatencyMS
+			results[idx].Checked = r.Checked
 		}
-		d.updateSearchProgress(gen, done, total, ep, fmt.Sprintf("Полный замер %d/%d", i+1, len(fullList)))
 	}
 	return results
+}
+
+// prescreenOneMask checks one candidate with one I1 mask. Any completed
+// handshake is WARP liveness; a torn ping burst is reported as not OK.
+func prescreenOneMask(ctx context.Context, dev string, w *WarpFile, sess WarpSession, ep, mask string, wait time.Duration) (model.ChannelResult, bool) {
+	info := reconPrescreen(ctx, dev, w, sess, ep, mask, wait, true)
+	if info.Unsupported {
+		return model.ChannelResult{Endpoint: ep, Error: "unsupported"}, true
+	}
+	res := model.ChannelResult{
+		Endpoint: ep, OK: info.OK && !info.Torn, LossPct: info.LossPct, RTTms: info.RTTms,
+		Torn: info.Torn, Mask: mask, Checked: time.Now().UTC().Format(time.RFC3339),
+	}
+	if !info.OK {
+		res.Error = info.Err
+		if res.Error == "" {
+			res.Error = "handshake"
+		}
+	} else if info.Torn {
+		res.Error = "torn"
+	}
+	return res, false
 }

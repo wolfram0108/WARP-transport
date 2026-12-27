@@ -556,40 +556,65 @@ func warpPrevAvailableAt(path string) bool {
 }
 
 func (d *Daemon) ensureAutoSearchLocked() {
-	if !d.enabled || d.health != "down" || d.probeAt == "" || len(d.state.Vless) == 0 {
-		return
-	}
-	if time.Now().Before(d.assignGraceUntil) {
+	if !d.enabled || d.probeAt == "" || time.Now().Before(d.assignGraceUntil) {
 		return
 	}
 	if d.search != nil && d.search.Searching {
 		return
 	}
-	if !d.autoSearchNext.IsZero() && time.Now().Before(d.autoSearchNext) {
+	now := time.Now()
+	if !d.autoSearchNext.IsZero() && now.Before(d.autoSearchNext) {
 		return
 	}
-	d.autoSearchNext = time.Now().Add(20 * time.Second)
-	slot := "a"
-	if d.state.Reserve != "" {
+	slot := ""
+	reason := ""
+	clear := func(s string) {
+		d.state.Slots[s] = model.SlotState{}
+		d.kernel.TeardownSlot(s)
+		d.ifaceUp[s] = false
+		d.ifaceEndpoint[s] = ""
+	}
+	switch {
+	case d.state.Primary == "":
+		slot = "a"
+		if d.state.Slots["a"].Endpoint != "" && d.state.Slots["b"].Endpoint == "" {
+			slot = "b"
+		}
+		clear(slot)
+		reason = "Нет основного WARP-канала — автоматически ищем доступный эндпоинт."
+	case !d.slotOK[d.state.Primary]:
+		if d.state.Reserve != "" && d.slotOK[d.state.Reserve] {
+			return // applyProbes promotes the healthy reserve on this pass
+		}
+		if d.state.Reserve != "" {
+			slot = d.state.Reserve
+			d.state.Reserve = ""
+			reason = "Резервный WARP-канал не отвечает — автоматически ищем замену."
+		} else {
+			slot = d.state.Primary
+			d.state.Primary = ""
+			reason = "Основной WARP-канал не отвечает — автоматически ищем замену."
+		}
+		clear(slot)
+	case d.state.Reserve == "":
+		slot = otherSlot(d.state.Primary)
+		clear(slot)
+		reason = "Свободен резервный слот — запускаем автопоиск нового WARP-канала."
+	case !d.slotOK[d.state.Reserve]:
 		slot = d.state.Reserve
-	} else if d.state.Primary != "" {
-		slot = d.state.Primary
-	}
-	if slot == d.state.Primary {
-		d.state.Primary = ""
-	} else if slot == d.state.Reserve {
 		d.state.Reserve = ""
+		clear(slot)
+		reason = "Резервный WARP-канал не отвечает — автоматически ищем замену."
+	default:
+		return
 	}
-	d.state.Slots[slot] = model.SlotState{}
-	d.kernel.TeardownSlot(slot)
-	d.ifaceUp[slot] = false
-	d.ifaceEndpoint[slot] = ""
+	d.autoSearchNext = now.Add(20 * time.Second)
 	d.stateVersion++
 	if err := store.SaveState(d.state); err != nil {
 		log.Printf("save state: %v", err)
 	}
-	log.Printf("auto-search: no working WARP channel, starting search for slot %s", slot)
-	d.startSearchLocked(slot, "Нет рабочих WARP-каналов — автоматически ищем доступный эндпоинт.")
+	log.Printf("auto-search: starting search for slot %s (%s)", slot, reason)
+	d.startSearchLocked(slot, reason)
 }
 
 func (d *Daemon) resetTelemetryLocked() {
@@ -1144,6 +1169,7 @@ func (d *Daemon) reconcile(ctx context.Context) {
 				d.mu.Lock()
 				d.ifaceUp[slot] = true
 				d.ifaceEndpoint[slot] = ep
+				d.assignGraceUntil = time.Now().Add(10 * time.Second)
 				d.mu.Unlock()
 			}
 		}
@@ -1159,39 +1185,19 @@ func (d *Daemon) reconcile(ctx context.Context) {
 	d.mu.Unlock()
 
 	cfg, err := renderConfig(stCopy, d.settings)
+	hasConfig := err == nil
 	if err != nil {
 		d.stopSingBoxLocked()
 		d.mu.Lock()
-		d.health = "down"
-		if errors.Is(err, errNoLinks) {
-			d.healthMsg = "Нет добавленных VLESS-ссылок"
-		} else {
-			d.healthMsg = err.Error()
-		}
 		d.activeID = ""
 		d.activeTag = ""
-		d.checked = time.Now().UTC().Format(time.RFC3339)
-		d.publishLocked()
-		d.mu.Unlock()
-		d.opMu.Unlock()
-		return
-	}
-	sum := sha256.Sum256(cfg)
-	hash := hex.EncodeToString(sum[:])
-	cfgPath := filepath.Join(store.RunDir, "config.json")
-	_ = os.MkdirAll(store.RunDir, 0700)
-	if err := os.WriteFile(cfgPath, cfg, 0600); err != nil {
-		d.opMu.Unlock()
-		return
-	}
-	if d.sb == nil || d.runningHash != hash {
-		d.stopSingBoxLocked()
-		if err := d.startSingBoxLocked(cfgPath, hash); err != nil {
-			log.Printf("sing-box start: %v", err)
-			d.stopSingBoxLocked()
-			d.mu.Lock()
+		if errors.Is(err, errNoLinks) {
+			// WARP is still maintained and probed without any VLESS link.
+			d.checked = time.Now().UTC().Format(time.RFC3339)
+			d.mu.Unlock()
+		} else {
 			d.health = "down"
-			d.healthMsg = "sing-box не запустился: " + err.Error()
+			d.healthMsg = err.Error()
 			d.checked = time.Now().UTC().Format(time.RFC3339)
 			d.publishLocked()
 			d.mu.Unlock()
@@ -1199,18 +1205,40 @@ func (d *Daemon) reconcile(ctx context.Context) {
 			return
 		}
 	}
-	d.mu.Lock()
-	if len(ids) > 0 && d.state.Primary != "" && d.state.Reserve == "" &&
-		(d.search == nil || !d.search.Searching) &&
-		(d.searchRetryAfter.IsZero() || time.Now().After(d.searchRetryAfter)) {
-		d.startSearchLocked(otherSlot(d.state.Primary), "Свободен резервный слот — запускаем автопоиск нового WARP-канала.")
+	if hasConfig {
+		sum := sha256.Sum256(cfg)
+		hash := hex.EncodeToString(sum[:])
+		cfgPath := filepath.Join(store.RunDir, "config.json")
+		_ = os.MkdirAll(store.RunDir, 0700)
+		if err := os.WriteFile(cfgPath, cfg, 0600); err != nil {
+			d.opMu.Unlock()
+			return
+		}
+		if d.sb == nil || d.runningHash != hash {
+			d.stopSingBoxLocked()
+			if err := d.startSingBoxLocked(cfgPath, hash); err != nil {
+				log.Printf("sing-box start: %v", err)
+				d.stopSingBoxLocked()
+				d.mu.Lock()
+				d.health = "down"
+				d.healthMsg = "sing-box не запустился: " + err.Error()
+				d.checked = time.Now().UTC().Format(time.RFC3339)
+				d.publishLocked()
+				d.mu.Unlock()
+				d.opMu.Unlock()
+				return
+			}
+		}
+		d.mu.Lock()
+		if d.state.Primary != "" && d.state.Reserve == "" &&
+			(d.search == nil || !d.search.Searching) &&
+			(d.searchRetryAfter.IsZero() || time.Now().After(d.searchRetryAfter)) {
+			d.startSearchLocked(otherSlot(d.state.Primary), "Свободен резервный слот — запускаем автопоиск нового WARP-канала.")
+		}
+		d.mu.Unlock()
 	}
-	d.mu.Unlock()
 	d.opMu.Unlock()
 
-	if len(ids) == 0 {
-		return
-	}
 	results := d.probeAll(ctx, ids)
 	if ctx.Err() != nil {
 		return
@@ -1224,7 +1252,32 @@ func (d *Daemon) reconcile(ctx context.Context) {
 	d.opMu.Unlock()
 }
 
-func (d *Daemon) probeAll(ctx context.Context, ids []string) map[string]map[string]vlessProbe {
+type probeResults struct {
+	vless map[string]map[string]vlessProbe
+	warp  map[string]vlessProbe
+}
+
+const slotHandshakeFreshAge = 3 * time.Minute
+
+func (d *Daemon) probeAll(ctx context.Context, ids []string) probeResults {
+	d.mu.Lock()
+	var rawURL string
+	if d.activeID != "" {
+		for _, e := range d.state.Vless {
+			if e.ID == d.activeID {
+				rawURL = e.URL
+				break
+			}
+		}
+	}
+	if rawURL == "" && len(d.state.Vless) > 0 {
+		rawURL = d.state.Vless[0].URL
+	}
+	d.mu.Unlock()
+	target := ""
+	if v, err := ParseVLESS(rawURL); err == nil {
+		target = fmt.Sprintf("%s:%d", v.Host, v.Port)
+	}
 	ready := map[string]bool{
 		"a": d.kernel.SlotReady("a"),
 		"b": d.kernel.SlotReady("b"),
@@ -1250,12 +1303,51 @@ func (d *Daemon) probeAll(ctx context.Context, ids []string) map[string]map[stri
 			}(id, slot)
 		}
 	}
-	out := map[string]map[string]vlessProbe{"a": {}, "b": {}}
+	out := probeResults{
+		vless: map[string]map[string]vlessProbe{"a": {}, "b": {}},
+		warp:  map[string]vlessProbe{"a": {}, "b": {}},
+	}
 	for range ids {
 		for range []string{"a", "b"} {
 			r := <-ch
-			out[r.slot][r.id] = r.probe
+			out.vless[r.slot][r.id] = r.probe
 		}
+	}
+	type warpResult struct {
+		slot  string
+		probe vlessProbe
+	}
+	wch := make(chan warpResult, 2)
+	var wg sync.WaitGroup
+	for _, slot := range []string{"a", "b"} {
+		if !ready[slot] || d.state.Slots[slot].Endpoint == "" {
+			continue
+		}
+		iface := d.settings.IfaceA
+		if slot == "b" {
+			iface = d.settings.IfaceB
+		}
+		wg.Add(1)
+		go func(slot, iface string) {
+			defer wg.Done()
+			fresh := d.kernel.SlotHandshakeFresh(slot, slotHandshakeFreshAge)
+			if !fresh {
+				wch <- warpResult{slot: slot}
+				return
+			}
+			if target == "" {
+				// No VLESS link yet: a fresh handshake is the only WARP proof needed.
+				wch <- warpResult{slot: slot, probe: vlessProbe{OK: true}}
+				return
+			}
+			delay, ok := warpSlotProbe(ctx, iface, target)
+			wch <- warpResult{slot: slot, probe: vlessProbe{OK: ok, DelayMS: delay}}
+		}(slot, iface)
+	}
+	wg.Wait()
+	close(wch)
+	for r := range wch {
+		out.warp[r.slot] = r.probe
 	}
 	return out
 }
@@ -1318,23 +1410,6 @@ func (d *Daemon) pickActiveLocked(slot string, entries []model.VLESSEntry, resul
 	return first, outboundTag(first, slot), true
 }
 
-func (d *Daemon) slotProbeLocked(results map[string]map[string]vlessProbe, slot string) (bool, int) {
-	if slot == "" {
-		return false, 0
-	}
-	if slot == d.state.Primary && d.activeID != "" {
-		if r, ok := results[slot][d.activeID]; ok && r.OK {
-			return true, r.DelayMS
-		}
-	}
-	for _, e := range d.state.Vless {
-		if r, ok := results[slot][e.ID]; ok && r.OK {
-			return true, r.DelayMS
-		}
-	}
-	return false, 0
-}
-
 func (d *Daemon) updateChannelLatencyLocked(slot string, delayMS int) {
 	if slot == "" || delayMS <= 0 {
 		return
@@ -1378,14 +1453,14 @@ func (d *Daemon) logAvailability(role, slot string, ok bool, delayMS int) {
 	}
 }
 
-func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[string]vlessProbe, ids []string) {
+func (d *Daemon) applyProbesLocked(ctx context.Context, results probeResults, ids []string) {
 	if !d.enabled {
 		return
 	}
 	d.probes = map[string]map[string]bool{"a": {}, "b": {}}
 	for _, slot := range []string{"a", "b"} {
 		for _, id := range ids {
-			d.probes[slot][id] = results[slot][id].OK
+			d.probes[slot][id] = results.vless[slot][id].OK
 		}
 	}
 	d.probeAt = time.Now().UTC().Format(time.RFC3339)
@@ -1393,11 +1468,8 @@ func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[s
 	d.checked = d.probeAt
 	d.slotOK = map[string]bool{"a": false, "b": false}
 	for _, slot := range []string{"a", "b"} {
-		for _, id := range ids {
-			if results[slot][id].OK {
-				d.slotOK[slot] = true
-				break
-			}
+		if d.state.Slots[slot].Endpoint != "" && d.ifaceUp[slot] {
+			d.slotOK[slot] = results.warp[slot].OK
 		}
 	}
 	for _, role := range []struct {
@@ -1410,23 +1482,42 @@ func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[s
 		if role.slot == "" {
 			continue
 		}
-		ok, delay := d.slotProbeLocked(results, role.slot)
-		d.logAvailability(role.name, role.slot, ok, delay)
-		if ok && delay > 0 {
-			d.updateChannelLatencyLocked(role.slot, delay)
+		r := results.warp[role.slot]
+		d.logAvailability(role.name, role.slot, r.OK, r.DelayMS)
+		if r.OK && r.DelayMS > 0 {
+			d.updateChannelLatencyLocked(role.slot, r.DelayMS)
 		}
+	}
+	// Without a running sing-box there is no selector to switch.
+	setSelector := func(tag string) error {
+		if d.sb == nil {
+			return nil
+		}
+		return selectorSet(ctx, d.settings, tag)
 	}
 	if d.state.Primary == "" && d.state.Reserve != "" && d.slotOK[d.state.Reserve] {
 		reserve := d.state.Reserve
-		if id := d.firstWorkingID(reserve, d.state.Vless); id != "" && d.kernel.SlotReady(reserve) {
-			tag := outboundTag(id, reserve)
-			if err := selectorSet(ctx, d.settings, tag); err == nil {
+		if d.kernel.SlotReady(reserve) {
+			id := d.firstWorkingID(reserve, d.state.Vless)
+			tag := "block"
+			if id != "" {
+				tag = outboundTag(id, reserve)
+			}
+			if err := setSelector(tag); err == nil {
 				d.state.Primary = reserve
 				d.state.Reserve = ""
 				d.activeID = id
 				d.activeTag = tag
-				d.health = "up"
-				d.healthMsg = ""
+				if id != "" {
+					d.health = "up"
+					d.healthMsg = ""
+				} else if len(d.state.Vless) == 0 {
+					d.health = "degraded"
+					d.healthMsg = "Основной WARP-канал работает; нет добавленных VLESS-ссылок"
+				} else {
+					d.health = "degraded"
+					d.healthMsg = "Резерв переведён в основной; VLESS-выход через него ещё не подтверждён"
+				}
 				d.primaryFails = 0
 				d.reserveFail = 0
 				d.stateVersion++
@@ -1442,7 +1533,7 @@ func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[s
 	}
 	threshold := d.failThreshold()
 	if d.state.Primary == "" {
-		if err := selectorSet(ctx, d.settings, "block"); err != nil {
+		if err := setSelector("block"); err != nil {
 			d.health = "degraded"
 			d.healthMsg = "Нет основного WARP-канала; не удалось включить блокировку: " + err.Error()
 		} else {
@@ -1464,30 +1555,40 @@ func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[s
 	} else if !grace {
 		d.primaryFails++
 	}
-	activeID, tag, healthy := d.pickActiveLocked(primary, d.state.Vless, results)
-	if activeID != "" {
-		if err := selectorSet(ctx, d.settings, tag); err != nil {
-			d.health = "degraded"
-			d.healthMsg = "Не удалось переключить выход: " + err.Error()
-		} else {
-			if d.activeTag != tag {
-				log.Printf("active switched %s -> %s", d.activeTag, tag)
-				d.recordActionLocked("switch", fmt.Sprintf("Активный выход переключён на %s", tag))
-			}
-			d.activeID = activeID
-			d.activeTag = tag
-			if healthy {
-				d.health = "up"
-				d.healthMsg = ""
-			} else {
+	if d.slotOK[primary] {
+		// The WARP transport is alive. VLESS health is reported separately
+		// and never tears the channel down or triggers endpoint replacement.
+		activeID, tag, healthy := d.pickActiveLocked(primary, d.state.Vless, results.vless)
+		if activeID != "" {
+			if err := setSelector(tag); err != nil {
 				d.health = "degraded"
-				d.healthMsg = "Активный выход не ответил на проверку; ждём подтверждения"
+				d.healthMsg = "Не удалось переключить выход: " + err.Error()
+			} else {
+				if d.activeTag != tag {
+					log.Printf("active switched %s -> %s", d.activeTag, tag)
+					d.recordActionLocked("switch", fmt.Sprintf("Активный выход переключён на %s", tag))
+				}
+				d.activeID = activeID
+				d.activeTag = tag
+				if healthy {
+					d.health = "up"
+					d.healthMsg = ""
+				} else {
+					d.health = "degraded"
+					d.healthMsg = "Активный выход не ответил на проверку; ждём подтверждения"
+				}
 			}
+		} else if len(d.state.Vless) == 0 {
+			d.health = "degraded"
+			d.healthMsg = "Основной WARP-канал работает; нет добавленных VLESS-ссылок"
+		} else {
+			// Keep the current selector: a failed probe is not proof that
+			// already established traffic is broken.
+			d.health = "degraded"
+			d.healthMsg = "Основной WARP-канал работает, VLESS-выход не ответил на проверку; ждём подтверждения"
 		}
 		if reserve := d.state.Reserve; reserve != "" {
-			if d.slotOK[reserve] {
-				d.reserveFail = 0
-			} else if grace {
+			if d.slotOK[reserve] || grace {
 				d.reserveFail = 0
 			} else {
 				d.reserveFail++
@@ -1521,7 +1622,7 @@ func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[s
 		d.publishLocked()
 		return
 	}
-	if d.state.Reserve != "" && d.firstWorkingID(d.state.Reserve, d.state.Vless) != "" {
+	if d.state.Reserve != "" && d.slotOK[d.state.Reserve] {
 		if err := d.promoteReserveLocked(ctx, "Основной WARP-канал не отвечает. Резерв переведён в основной, ищем новый резерв."); err == nil {
 			d.primaryFails = 0
 			d.activeFails = 0
@@ -1532,7 +1633,7 @@ func (d *Daemon) applyProbesLocked(ctx context.Context, results map[string]map[s
 			return
 		}
 	}
-	if err := selectorSet(ctx, d.settings, "block"); err != nil {
+	if err := setSelector("block"); err != nil {
 		d.health = "degraded"
 		d.healthMsg = "Нет доступных выходов через WARP; не удалось включить блокировку: " + err.Error()
 	} else {
@@ -1588,12 +1689,14 @@ func (d *Daemon) promoteReserveLocked(ctx context.Context, reason string) error 
 	newP := st.Reserve
 	oldP := st.Primary
 	id := d.firstWorkingID(newP, st.Vless)
-	if id == "" {
-		return errors.New("через резервный канал нет доступных VLESS-выходов")
+	tag := "block"
+	if id != "" {
+		tag = outboundTag(id, newP)
 	}
-	tag := outboundTag(id, newP)
-	if err := selectorSet(ctx, d.settings, tag); err != nil {
-		return fmt.Errorf("не удалось переключить трафик: %v", err)
+	if d.sb != nil {
+		if err := selectorSet(ctx, d.settings, tag); err != nil {
+			return fmt.Errorf("не удалось переключить трафик: %v", err)
+		}
 	}
 	st.Primary = newP
 	st.Reserve = ""
@@ -1607,8 +1710,16 @@ func (d *Daemon) promoteReserveLocked(ctx context.Context, reason string) error 
 	}
 	d.activeID = id
 	d.activeTag = tag
-	d.health = "up"
-	d.healthMsg = ""
+	if id != "" {
+		d.health = "up"
+		d.healthMsg = ""
+	} else if len(st.Vless) == 0 {
+		d.health = "degraded"
+		d.healthMsg = "Основной WARP-канал переключён на резерв; нет добавленных VLESS-ссылок"
+	} else {
+		d.health = "degraded"
+		d.healthMsg = "Основной WARP-канал переключён на резерв; VLESS-выход через него ещё не подтверждён"
+	}
 	d.primaryFails = 0
 	d.activeFails = 0
 	d.recoverCount = 0
@@ -1736,7 +1847,12 @@ func (d *Daemon) startSearchLocked(targetSlot, reason string) {
 	}
 	ctx, cancel := context.WithCancel(d.ctx)
 	d.searchCancel = cancel
-	d.search = &SearchProgress{Searching: true, Total: len(d.endpoints), Note: reason}
+	ports := len(splitFields(d.settings.WarpScanPorts))
+	total := len(d.endpoints) + (len(scanPrefixes(d.settings.WarpScanPools))+d.settings.WarpScanSample)*(ports+1)
+	if total < len(d.endpoints) {
+		total = len(d.endpoints)
+	}
+	d.search = &SearchProgress{Searching: true, Total: total, Note: reason}
 	log.Printf("search started: target=%s total=%d reason=%s", targetSlot, len(d.endpoints), reason)
 	go d.runSearch(ctx, gen, targetSlot, reason)
 }
@@ -1761,6 +1877,9 @@ func (d *Daemon) finishSearchLocked(gen int, errText string) {
 	}
 	d.search.Searching = false
 	d.search.Error = errText
+	if d.search.Done > 0 {
+		d.search.Total = d.search.Done
+	}
 	if errText != "" {
 		d.search.Note = ""
 		d.searchRetryAfter = time.Now().Add(30 * time.Second)
@@ -1811,21 +1930,35 @@ func (d *Daemon) runSearch(ctx context.Context, gen int, targetSlot, reason stri
 	}
 	warp := d.warp
 	endpoints := append([]string(nil), d.endpoints...)
-	d.mu.Unlock()
-	v, err := ParseVLESS(rawURL)
-	if err != nil {
-		d.mu.Lock()
-		d.finishSearchLocked(gen, "Нет VLESS-ссылки для проверки кандидатов")
-		d.mu.Unlock()
-		return
+	var v *VLESS
+	if rawURL != "" {
+		v, _ = ParseVLESS(rawURL)
 	}
+	measure := false
+	if v != nil {
+		for _, slot := range []string{"a", "b"} {
+			if !d.slotOK[slot] || d.probes[slot] == nil {
+				continue
+			}
+			for _, e := range d.state.Vless {
+				if d.probes[slot][e.ID] {
+					measure = true
+					break
+				}
+			}
+			if measure {
+				break
+			}
+		}
+	}
+	d.mu.Unlock()
 	if warp == nil || (len(endpoints) == 0 && len(scanPrefixes(d.settings.WarpScanPools)) == 0) {
 		d.mu.Lock()
 		d.finishSearchLocked(gen, "Нет списка WARP-эндпоинтов для поиска")
 		d.mu.Unlock()
 		return
 	}
-	results := d.reconScan(ctx, gen, v, warp, endpoints)
+	results := d.reconScan(ctx, gen, v, warp, endpoints, measure)
 	if ctx.Err() != nil {
 		return
 	}
@@ -1841,9 +1974,6 @@ func (d *Daemon) runSearch(ctx context.Context, gen int, targetSlot, reason stri
 	sorted := sortChannelResults(results)
 	d.mu.Lock()
 	for _, r := range results {
-		if old, ok := d.channels[r.Endpoint]; ok && old.OK && !r.OK {
-			continue
-		}
 		d.channels[r.Endpoint] = r
 	}
 	d.saveChannelsLocked()
@@ -1852,24 +1982,13 @@ func (d *Daemon) runSearch(ctx context.Context, gen int, targetSlot, reason stri
 	d.opMu.Lock()
 	defer d.opMu.Unlock()
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if ctx.Err() != nil || gen != d.searchGen || d.search == nil {
+		d.mu.Unlock()
 		return
 	}
 	primEp := ""
 	if d.state.Primary != "" {
 		primEp = d.state.Slots[d.state.Primary].Endpoint
-	}
-	candidate := ""
-	for _, r := range sorted {
-		if r.OK && r.Endpoint != primEp {
-			candidate = r.Endpoint
-			break
-		}
-	}
-	if candidate == "" {
-		d.finishSearchLocked(gen, "Подходящий кандидат в резерв не найден")
-		return
 	}
 	slot := targetSlot
 	if d.state.Primary == "" {
@@ -1882,32 +2001,61 @@ func (d *Daemon) runSearch(ctx context.Context, gen int, targetSlot, reason stri
 		}
 		if d.state.Slots[slot].Endpoint != "" {
 			d.finishSearchLocked(gen, "Свободного слота для нового канала нет")
+			d.mu.Unlock()
 			return
 		}
 	}
+	chosen := model.ChannelResult{}
+	for _, r := range sorted {
+		if r.OK && r.Endpoint != primEp {
+			chosen = r
+			break
+		}
+	}
+	if chosen.Endpoint == "" {
+		d.finishSearchLocked(gen, "Подходящий кандидат в резерв не найден")
+		d.mu.Unlock()
+		return
+	}
+	d.mu.Unlock()
+
+	if chosen.Mask != "" {
+		d.persistMask(chosen.Mask)
+	}
+	slotErr := d.kernel.SetupSlot(slot, chosen.Endpoint)
+	d.mu.Lock()
+	if slotErr != nil || ctx.Err() != nil || gen != d.searchGen || d.search == nil {
+		if slotErr == nil {
+			d.kernel.TeardownSlot(slot)
+		}
+		if ctx.Err() == nil && gen == d.searchGen && d.search != nil {
+			if slotErr != nil {
+				d.finishSearchLocked(gen, "Не удалось поднять найденный канал: "+slotErr.Error())
+			} else {
+				d.finishSearchLocked(gen, "Поиск отменён")
+			}
+		}
+		d.mu.Unlock()
+		return
+	}
+	candidate := chosen.Endpoint
 	d.state.Slots[slot] = model.SlotState{Endpoint: candidate}
 	d.assignGraceUntil = time.Now().Add(15 * time.Second)
 	d.reserveFail = 0
 	d.primaryFails = 0
 	if d.state.Primary == "" {
 		d.state.Primary = slot
-		d.state.Reserve = ""
+		if other := otherSlot(slot); d.state.Slots[other].Endpoint != "" {
+			d.state.Reserve = other
+		} else {
+			d.state.Reserve = ""
+		}
 	} else if slot != d.state.Primary {
 		d.state.Reserve = slot
 	}
-	if err := d.kernel.SetupSlot(slot, candidate); err != nil {
-		d.state.Slots[slot] = model.SlotState{}
-		if d.state.Primary == slot {
-			d.state.Primary = ""
-		}
-		if d.state.Reserve == slot {
-			d.state.Reserve = ""
-		}
-		d.finishSearchLocked(gen, "Не удалось поднять найденный канал: "+err.Error())
-		return
-	}
 	d.ifaceUp[slot] = true
 	d.ifaceEndpoint[slot] = candidate
+	d.slotOK[slot] = true
 	d.stateVersion++
 	if err := store.SaveState(d.state); err != nil {
 		log.Printf("save state: %v", err)
@@ -1917,8 +2065,10 @@ func (d *Daemon) runSearch(ctx context.Context, gen int, targetSlot, reason stri
 	d.search.Error = ""
 	d.search.Note = ""
 	d.search.Candidate = candidate
-	d.search.Done = len(endpoints)
-	d.search.Total = len(endpoints)
+	if d.search.Total < d.search.Done {
+		d.search.Total = d.search.Done
+	}
+	d.search.Done = d.search.Total
 	delete(d.channels, candidate)
 	delete(d.telemetryTried, candidate)
 	log.Printf("search complete: %s assigned to slot %s", candidate, slot)
@@ -1927,6 +2077,7 @@ func (d *Daemon) runSearch(ctx context.Context, gen int, targetSlot, reason stri
 	d.colonyNext = time.Time{}
 	d.publishLocked()
 	d.signalWake()
+	d.mu.Unlock()
 }
 
 func (d *Daemon) saveChannelsLocked() {

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -41,6 +42,31 @@ func clashDelay(ctx context.Context, s store.Settings, tag string) (int, bool) {
 		return 0, false
 	}
 	return out.Delay, true
+}
+
+// warpSlotProbe checks the WARP data path independently of VLESS auth: a TCP
+// connect bound to the slot interface to the VLESS server's address must pass.
+func warpSlotProbe(ctx context.Context, iface, target string) (int, bool) {
+	if iface == "" || target == "" {
+		return 0, false
+	}
+	cctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(cctx, "curl", "-s", "-o", "/dev/null",
+		"--interface", iface, "--connect-timeout", "3", "--max-time", "4",
+		"-w", "%{time_connect}", "http://"+target+"/").Output()
+	if err != nil && len(out) == 0 {
+		return 0, false
+	}
+	seconds, errTime := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
+	if errTime != nil || seconds <= 0 {
+		return 0, false
+	}
+	delay := int(seconds*1000 + 0.5)
+	if delay < 1 {
+		delay = 1
+	}
+	return delay, true
 }
 
 func selectorSet(ctx context.Context, s store.Settings, tag string) error {
@@ -135,7 +161,11 @@ func measureWithConfig(ctx context.Context, cfg []byte, endpoint string, s store
 		return res
 	}
 	defer os.Remove(rankPath)
+	// Measurement must never starve the main sing-box that carries live traffic.
 	cmd := exec.Command(s.SingBoxBin, "run", "-c", rankPath)
+	if niceBin, err := exec.LookPath("nice"); err == nil {
+		cmd = exec.Command(niceBin, "-n", "19", s.SingBoxBin, "run", "-c", rankPath)
+	}
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	if err := cmd.Start(); err != nil {

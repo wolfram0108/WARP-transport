@@ -41,6 +41,8 @@ type Settings struct {
 	PanelPort               int
 	DNSListen               string
 	DNSListenPort           int
+	DNSUpstream             string
+	DNSUpstreamPort         int
 	CheckInterval           int
 	FailThreshold           int
 	MTU                     int
@@ -86,6 +88,7 @@ type Settings struct {
 	WarpScanParallel        int
 	WarpScanHandshakeSec    int
 	WarpScanCacheTTLSec     int
+	WarpScanBudgetSec       int
 	WarpScanMaxFull         int
 	WarpScanStopOK          int
 	WarpMasks               string
@@ -148,7 +151,7 @@ func SaveSettings(s Settings) error {
 		return err
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "PROXY_PORT=%d\nPANEL_PORT=%d\nDNS_LISTEN=%s\nDNS_PORT=%d\n", s.ProxyPort, s.PanelPort, s.DNSListen, s.DNSListenPort)
+	fmt.Fprintf(&b, "PROXY_PORT=%d\nPANEL_PORT=%d\nDNS_LISTEN=%s\nDNS_PORT=%d\nDNS_UPSTREAM=%s\nDNS_UPSTREAM_PORT=%d\n", s.ProxyPort, s.PanelPort, s.DNSListen, s.DNSListenPort, s.DNSUpstream, s.DNSUpstreamPort)
 	fmt.Fprintf(&b, "CHECK_INTERVAL=%d\nCHECK_FAIL_THRESHOLD=%d\nMTU=%d\n", s.CheckInterval, s.FailThreshold, s.MTU)
 	fmt.Fprintf(&b, "LOG_MAX_BYTES=%d\nLOG_KEEP=%d\n", s.LogMaxBytes, s.LogKeep)
 	fmt.Fprintf(&b, "AVAIL_LOG_MAX_BYTES=%d\nAVAIL_LOG_KEEP=%d\n", s.AvailabilityMaxBytes, s.AvailabilityKeep)
@@ -163,7 +166,7 @@ func SaveSettings(s Settings) error {
 	fmt.Fprintf(&b, "AMNEZIA_H1=%d\nAMNEZIA_H2=%d\nAMNEZIA_H3=%d\nAMNEZIA_H4=%d\nAMNEZIA_I1=%s\n", s.AmneziaH1, s.AmneziaH2, s.AmneziaH3, s.AmneziaH4, s.AmneziaI1)
 	fmt.Fprintf(&b, "CF_USER_AGENT=%s\nCF_CLIENT_VERSION=%s\n", s.CFUserAgent, s.CFClientVersion)
 	fmt.Fprintf(&b, "WARP_SCAN_POOLS=%s\nWARP_SCAN_PORTS=%s\nWARP_SCAN_PORTS_EXT=%s\n", s.WarpScanPools, s.WarpScanPorts, s.WarpScanPortsExt)
-	fmt.Fprintf(&b, "WARP_SCAN_SAMPLE=%d\nWARP_SCAN_PARALLEL=%d\nWARP_SCAN_HANDSHAKE_SECONDS=%d\nWARP_SCAN_CACHE_TTL_SECONDS=%d\nWARP_SCAN_MAX_FULL=%d\nWARP_SCAN_STOP_AFTER_OK=%d\n", s.WarpScanSample, s.WarpScanParallel, s.WarpScanHandshakeSec, s.WarpScanCacheTTLSec, s.WarpScanMaxFull, s.WarpScanStopOK)
+	fmt.Fprintf(&b, "WARP_SCAN_SAMPLE=%d\nWARP_SCAN_PARALLEL=%d\nWARP_SCAN_HANDSHAKE_SECONDS=%d\nWARP_SCAN_CACHE_TTL_SECONDS=%d\nWARP_SCAN_BUDGET_SECONDS=%d\nWARP_SCAN_MAX_FULL=%d\nWARP_SCAN_STOP_AFTER_OK=%d\n", s.WarpScanSample, s.WarpScanParallel, s.WarpScanHandshakeSec, s.WarpScanCacheTTLSec, s.WarpScanBudgetSec, s.WarpScanMaxFull, s.WarpScanStopOK)
 	fmt.Fprintf(&b, "WARP_MASKS=%s\n", s.WarpMasks)
 	fmt.Fprintf(&b, "WARP_WATCHDOG_MINUTES=%d\nWARP_WATCHDOG_ATTEMPTS=%d\nWARP_WATCHDOG_KEYS_AFTER=%d\n", s.WatchdogMinutes, s.WatchdogAttempts, s.WatchdogKeysAfter)
 	fmt.Fprintf(&b, "WARP_COLONY_CHECK_MINUTES=%d\nWARP_COLONY_URL=%s\n", s.ColonyCheckMinutes, s.ColonyURL)
@@ -262,6 +265,14 @@ func parseSettings(r io.Reader, s Settings) Settings {
 		case "DNS_PORT":
 			if n > 0 && n < 65536 {
 				s.DNSListenPort = n
+			}
+		case "DNS_UPSTREAM":
+			if v != "" {
+				s.DNSUpstream = v
+			}
+		case "DNS_UPSTREAM_PORT":
+			if n > 0 && n < 65536 {
+				s.DNSUpstreamPort = n
 			}
 		case "CHECK_INTERVAL":
 			if n > 0 {
@@ -436,6 +447,10 @@ func parseSettings(r io.Reader, s Settings) Settings {
 		case "WARP_SCAN_CACHE_TTL_SECONDS":
 			if n >= 0 {
 				s.WarpScanCacheTTLSec = n
+			}
+		case "WARP_SCAN_BUDGET_SECONDS":
+			if n > 0 {
+				s.WarpScanBudgetSec = n
 			}
 		case "WARP_SCAN_MAX_FULL":
 			if n > 0 {

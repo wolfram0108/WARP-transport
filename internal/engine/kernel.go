@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"warp-transport/internal/store"
 )
@@ -130,6 +132,46 @@ func (k *Kernel) SlotReady(slot string) bool {
 	return true
 }
 
+// SlotHandshakeFresh proves the WARP transport itself is alive: the interface
+// exists, its policy route is armed and a recent WireGuard handshake is present.
+// It deliberately never looks at VLESS state.
+func (k *Kernel) SlotHandshakeFresh(slot string, maxAge time.Duration) bool {
+	if !k.SlotReady(slot) {
+		return false
+	}
+	awg, err := k.awgBin()
+	if err != nil {
+		return false
+	}
+	out, err := command(awg, "show", slotIface(k.settings, slot), "latest-handshakes")
+	if err != nil {
+		return false
+	}
+	var newest int64
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		ts, err := strconv.ParseInt(fields[len(fields)-1], 10, 64)
+		if err == nil && ts > newest {
+			newest = ts
+		}
+	}
+	if newest <= 0 {
+		return false
+	}
+	age := time.Since(time.Unix(newest, 0))
+	return age >= -time.Minute && age <= maxAge
+}
+
+func slotIface(s store.Settings, slot string) string {
+	if slot == "b" {
+		return s.IfaceB
+	}
+	return s.IfaceA
+}
+
 // TeardownSlot removes the tunnel but keeps the mark rule and an unreachable
 // route in place so marked traffic can never fall through to the main table.
 func (k *Kernel) TeardownSlot(slot string) {
@@ -210,7 +252,8 @@ func (k *Kernel) SetupSlot(slot, endpoint string) error {
 	}
 	if len(sess.Address) > 1 {
 		if out, err := k.ip("-6", "addr", "add", sess.Address[1], "dev", iface); err != nil {
-			return fail("назначение IPv6 на "+iface, err, out)
+			// IPv4 transport must still come up on routers with IPv6 disabled.
+			log.Printf("amneziawg %s: IPv6 %s not added: %v (%s)", iface, sess.Address[1], err, out)
 		}
 	}
 	if out, err := k.ip("link", "set", "dev", iface, "mtu", fmt.Sprintf("%d", k.warp.MTU), "up"); err != nil {

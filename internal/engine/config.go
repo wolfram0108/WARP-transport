@@ -33,6 +33,8 @@ func renderConfig(st *model.State, s store.Settings) ([]byte, error) {
 	outbounds := []any{
 		map[string]any{"type": "direct", "tag": "direct"},
 		map[string]any{"type": "block", "tag": "block"},
+		map[string]any{"type": "direct", "tag": "dns-warp-a", "routing_mark": s.RouteMarkA},
+		map[string]any{"type": "direct", "tag": "dns-warp-b", "routing_mark": s.RouteMarkB},
 	}
 	var tags []string
 	for _, entry := range st.Vless {
@@ -55,19 +57,35 @@ func renderConfig(st *model.State, s store.Settings) ([]byte, error) {
 		"type": "selector", "tag": "auto", "outbounds": selectorOutbounds,
 		"default": "block", "interrupt_exist_connections": false,
 	})
+	primary := st.Primary
+	if primary != "b" {
+		primary = "a"
+	}
 	cfg := map[string]any{
 		"log": map[string]any{"level": "warn"},
 		"inbounds": []any{
 			map[string]any{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": s.ProxyPort},
-			// UDP DNS goes through the active VLESS outbound to the VDS resolver.
+			// DNS enters locally and is resolved through the primary WARP slot.
 			map[string]any{
 				"type": "direct", "tag": "dns-in",
 				"listen": s.DNSListen, "listen_port": s.DNSListenPort,
-				"network": "udp", "override_address": s.DNSListen, "override_port": s.DNSListenPort,
+				"network": "udp", "override_address": s.DNSUpstream, "override_port": s.DNSUpstreamPort,
 			},
 		},
 		"outbounds": outbounds,
+		"dns": map[string]any{
+			"servers": []any{
+				map[string]any{
+					"tag": "remote", "type": "udp",
+					"server": s.DNSUpstream, "server_port": s.DNSUpstreamPort,
+					"detour": "dns-warp-" + primary,
+				},
+			},
+			"final":          "remote",
+			"cache_capacity": 4096,
+		},
 		"route": map[string]any{
+			"rules": []any{map[string]any{"inbound": []string{"dns-in"}, "action": "hijack-dns"}},
 			"final": "auto",
 		},
 		"experimental": map[string]any{"clash_api": map[string]any{"external_controller": s.ClashAPIController}},

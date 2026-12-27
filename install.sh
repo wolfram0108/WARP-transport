@@ -8,7 +8,7 @@ unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy
 GH_URL="${WARP_TRANSPORT_GITHUB_URL:-https://github.com}"
 GH_API_URL="${WARP_TRANSPORT_GITHUB_API_URL:-https://api.github.com}"
 REPO="${WARP_TRANSPORT_REPO:-${GH_URL}/wolfram0108/WARP-transport}"
-VERSION="1.3"
+VERSION="1.4"
 RELEASE_URL="${WARP_TRANSPORT_RELEASE_URL:-${REPO}/releases/download/v${VERSION}}"
 SB_REPO="${WARP_TRANSPORT_SINGBOX_REPO:-}"
 if [ -n "${WARP_TRANSPORT_AWG_REPOS:-}" ]; then
@@ -1346,8 +1346,17 @@ while [ -z "$PANEL_PORT" ] && [ "$_attempt" -lt 10 ]; do
 done
 [ -n "$PANEL_PORT" ] || die "не удалось определить порт панели (PANEL_PORT) в ${WT_ETC}/ui.json"
 wait_msg "ожидание готовности WARP-профилей"
-if ! curl -fsS --connect-timeout 2 --max-time 75 \
-    "http://127.0.0.1:${PANEL_PORT}/api/v1/provisioning/wait" >/dev/null 2>&1; then
+_prov_ok=0
+_prov_deadline=$(( $(date +%s) + 75 ))
+while [ "$(date +%s)" -lt "$_prov_deadline" ]; do
+  if curl -fsS --connect-timeout 2 --max-time 10 \
+      "http://127.0.0.1:${PANEL_PORT}/api/v1/provisioning/wait" >/dev/null 2>&1; then
+    _prov_ok=1
+    break
+  fi
+  sleep 1
+done
+if [ "$_prov_ok" != 1 ]; then
   fail_msg "WARP-профили не готовы"
   die "WARP-профили не зарегистрированы; прямой официальный Cloudflare API недоступен с роутера, подробности в ${WT_LOG}"
 fi
