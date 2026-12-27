@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -582,7 +583,7 @@ func (d *Daemon) ensureAutoSearchLocked() {
 		}
 		clear(slot)
 		reason = "Нет основного WARP-канала — автоматически ищем доступный эндпоинт."
-	case !d.slotOK[d.state.Primary]:
+	case !d.slotOK[d.state.Primary] && d.primaryFails >= d.failThreshold():
 		if d.state.Reserve != "" && d.slotOK[d.state.Reserve] {
 			return // applyProbes promotes the healthy reserve on this pass
 		}
@@ -600,11 +601,6 @@ func (d *Daemon) ensureAutoSearchLocked() {
 		slot = otherSlot(d.state.Primary)
 		clear(slot)
 		reason = "Свободен резервный слот — запускаем автопоиск нового WARP-канала."
-	case !d.slotOK[d.state.Reserve]:
-		slot = d.state.Reserve
-		d.state.Reserve = ""
-		clear(slot)
-		reason = "Резервный WARP-канал не отвечает — автоматически ищем замену."
 	default:
 		return
 	}
@@ -1255,8 +1251,17 @@ const slotHandshakeFreshAge = 3 * time.Minute
 
 func (d *Daemon) probeAll(ctx context.Context, ids []string) probeResults {
 	d.mu.Lock()
-	probeURL := warpProbeURL(d.settings)
+	s := d.settings
+	probeURL := warpProbeURL(s)
 	d.mu.Unlock()
+	vlessProbeURL := probeURL
+	if probeURL != "" {
+		if u, err := url.Parse(probeURL); err == nil && u.Hostname() != "" {
+			if ips, lerr := lookupViaAnySlot(ctx, s, u.Hostname()); lerr == nil && len(ips) > 0 {
+				vlessProbeURL = probeURLWithIP(probeURL, ips)
+			}
+		}
+	}
 	ready := map[string]bool{
 		"a": d.kernel.SlotReady("a"),
 		"b": d.kernel.SlotReady("b"),
@@ -1277,7 +1282,7 @@ func (d *Daemon) probeAll(ctx context.Context, ids []string) probeResults {
 					return
 				}
 				tag := outboundTag(id, slot)
-				delay, ok := clashDelay(ctx, d.settings, tag)
+				delay, ok := clashDelay(ctx, s, tag, vlessProbeURL)
 				ch <- result{slot: slot, id: id, probe: vlessProbe{OK: ok, DelayMS: delay}}
 			}(id, slot)
 		}
@@ -1315,7 +1320,7 @@ func (d *Daemon) probeAll(ctx context.Context, ids []string) probeResults {
 				wch <- warpResult{slot: slot, probe: vlessProbe{OK: true}}
 				return
 			}
-			delay, ok := warpSlotProbe(ctx, d.settings, slot)
+			delay, ok := warpSlotProbe(ctx, s, slot)
 			wch <- warpResult{slot: slot, probe: vlessProbe{OK: ok, DelayMS: delay}}
 		}(slot)
 	}
@@ -1557,8 +1562,8 @@ func (d *Daemon) applyProbesLocked(ctx context.Context, results probeResults, id
 			d.health = "degraded"
 			d.healthMsg = "Основной WARP-канал работает; нет добавленных VLESS-ссылок"
 		} else {
-			// Keep the current selector: a failed probe is not proof that
-			// already established traffic is broken.
+			// Keep the current selector: a failed VLESS probe is not proof
+			// that already established traffic is broken.
 			d.health = "degraded"
 			d.healthMsg = "Основной WARP-канал работает, VLESS-выход не ответил на проверку; ждём подтверждения"
 		}
@@ -1869,6 +1874,11 @@ func sortChannelResults(results []model.ChannelResult) []model.ChannelResult {
 			return sorted[i].OK
 		}
 		if sorted[i].OK {
+			// A full-measure success is stronger evidence than prescreen-only.
+			mi, mj := sorted[i].SpeedMbps > 0, sorted[j].SpeedMbps > 0
+			if mi != mj {
+				return mi
+			}
 			if sorted[i].LossPct != sorted[j].LossPct {
 				return sorted[i].LossPct < sorted[j].LossPct
 			}

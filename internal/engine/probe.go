@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,9 +21,12 @@ import (
 	"warp-transport/internal/store"
 )
 
-func clashDelay(ctx context.Context, s store.Settings, tag string) (int, bool) {
+func clashDelay(ctx context.Context, s store.Settings, tag, probeURL string) (int, bool) {
+	if probeURL == "" {
+		return 0, false
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		s.ClashAPIURL()+"/proxies/"+url.PathEscape(tag)+"/delay?timeout=5000&url="+url.QueryEscape(s.ProbeHealthURL), nil)
+		s.ClashAPIURL()+"/proxies/"+url.PathEscape(tag)+"/delay?timeout=5000&url="+url.QueryEscape(probeURL), nil)
 	if err != nil {
 		return 0, false
 	}
@@ -52,34 +56,218 @@ func warpProbeURL(s store.Settings) string {
 	return u.String()
 }
 
-// warpSlotProbe checks the slot's existing sing-box outbound. Name resolution
-// runs through sing-box's tunnel DNS, so a router-local fake-IP resolver cannot
-// poison the probe target with a non-routable address.
-func warpSlotProbe(ctx context.Context, s store.Settings, slot string) (int, bool) {
-	return clashDelay(ctx, s, "dns-warp-"+slot)
+func slotMark(s store.Settings, slot string) int {
+	if slot == "b" {
+		return s.RouteMarkB
+	}
+	return s.RouteMarkA
 }
 
-// lookupDirect resolves a host through the configured upstream instead of the
-// router's local resolver, which may be a fake-IP proxy.
-func lookupDirect(ctx context.Context, s store.Settings, host string) ([]string, error) {
-	if ip := net.ParseIP(host); ip != nil {
-		return []string{host}, nil
+// lookupViaSlot resolves a host through the selected WARP slot using DNS over
+// the slot's marked route. It never uses sing-box or the router's local DNS.
+func lookupViaSlot(ctx context.Context, s store.Settings, slot, host string) ([]string, error) {
+	if ip := net.ParseIP(host); ip != nil && ip.To4() != nil && usableWarpV4(ip) {
+		return []string{ip.To4().String()}, nil
 	}
-	resolver := net.DefaultResolver
-	if s.DNSUpstream != "" {
+	if strings.TrimSpace(s.DNSUpstream) == "" {
+		return nil, fmt.Errorf("DNS_UPSTREAM is empty")
+	}
+	port := s.DNSUpstreamPort
+	if port == 0 {
+		port = 53
+	}
+	upstream := net.JoinHostPort(s.DNSUpstream, strconv.Itoa(port))
+	mark := slotMark(s, slot)
+	resolver := &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			proto := "udp"
+			if strings.HasPrefix(network, "tcp") {
+				proto = "tcp"
+			}
+			return newMarkedDialer(mark, 3*time.Second).DialContext(ctx, proto, upstream)
+		},
+	}
+	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	addrs, err := resolver.LookupHost(cctx, host)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, a := range addrs {
+		ip := net.ParseIP(a)
+		if ip != nil && ip.To4() != nil && usableWarpV4(ip) {
+			out = append(out, ip.To4().String())
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no usable IPv4 for %s", host)
+	}
+	return out, nil
+}
+
+// lookupViaAnySlot resolves a host through whichever WARP slot responds first.
+func lookupViaAnySlot(ctx context.Context, s store.Settings, host string) ([]string, error) {
+	type res struct {
+		ips []string
+		err error
+	}
+	ch := make(chan res, 2)
+	for _, slot := range []string{"a", "b"} {
+		go func(slot string) {
+			ips, err := lookupViaSlot(ctx, s, slot, host)
+			ch <- res{ips: ips, err: err}
+		}(slot)
+	}
+	var lastErr error
+	for i := 0; i < 2; i++ {
+		r := <-ch
+		if r.err == nil && len(r.ips) > 0 {
+			return r.ips, nil
+		}
+		if r.err != nil {
+			lastErr = r.err
+		}
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no usable IPv4 for %s", host)
+	}
+	return nil, lastErr
+}
+
+// probeURLWithIP builds an HTTP URL with a pre-resolved numeric IPv4 so a
+// Clash URLTest cannot depend on the primary slot's DNS. HTTPS is left intact
+// because it needs hostname SNI and certificate validation.
+func probeURLWithIP(raw string, ips []string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || len(ips) == 0 {
+		return raw
+	}
+	ip := net.ParseIP(ips[0])
+	if ip == nil || ip.To4() == nil {
+		return raw
+	}
+	u2 := *u
+	if port := u.Port(); port != "" {
+		u2.Host = net.JoinHostPort(ip.To4().String(), port)
+	} else {
+		u2.Host = ip.To4().String()
+	}
+	return u2.String()
+}
+
+// warpSlotProbe checks the WARP data path of one slot directly, with its own
+// marked socket and DNS query through that slot. It never touches sing-box,
+// VLESS, the primary slot's DNS, or the router's fake-IP resolver. Any HTTP
+// response (204, 403, 503...) proves the path works.
+func warpSlotProbe(ctx context.Context, s store.Settings, slot string) (int, bool) {
+	raw := warpProbeURL(s)
+	if raw == "" {
+		return 0, false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return 0, false
+	}
+	cctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	ips, err := lookupViaSlot(cctx, s, slot, u.Hostname())
+	if err != nil || len(ips) == 0 {
+		return 0, false
+	}
+	port := u.Port()
+	if port == "" {
+		if u.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	mark := slotMark(s, slot)
+	start := time.Now()
+	for _, ip := range ips {
+		transport := &http.Transport{
+			DisableKeepAlives:   true,
+			TLSHandshakeTimeout: 4 * time.Second,
+			TLSClientConfig:     &tls.Config{ServerName: u.Hostname()},
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return newMarkedDialer(mark, 4*time.Second).DialContext(ctx, "tcp", net.JoinHostPort(ip, port))
+			},
+		}
+		client := &http.Client{Transport: transport}
+		req, rerr := http.NewRequestWithContext(cctx, http.MethodGet, raw, nil)
+		if rerr != nil {
+			transport.CloseIdleConnections()
+			return 0, false
+		}
+		resp, derr := client.Do(req)
+		if derr == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			transport.CloseIdleConnections()
+			ms := int(time.Since(start).Milliseconds())
+			if ms < 1 {
+				ms = 1
+			}
+			return ms, true
+		}
+		transport.CloseIdleConnections()
+	}
+	return 0, false
+}
+
+// lookupPublicHost resolves a host to public IPv4 addresses. It first tries
+// the system resolver and rejects fake-IP/private answers, then falls back to
+// the configured upstream. This works both with local fake-IP resolvers and
+// networks where the direct upstream is unreachable.
+func lookupPublicHost(ctx context.Context, s store.Settings, host string) ([]string, error) {
+	if ip := net.ParseIP(host); ip != nil && ip.To4() != nil && usableWarpV4(ip) {
+		return []string{ip.To4().String()}, nil
+	}
+	filter := func(addrs []string) []string {
+		var out []string
+		for _, a := range addrs {
+			ip := net.ParseIP(a)
+			if ip != nil && ip.To4() != nil && usableWarpV4(ip) {
+				out = append(out, ip.To4().String())
+			}
+		}
+		return out
+	}
+	sctx, scancel := context.WithTimeout(ctx, 3*time.Second)
+	addrs, sysErr := net.DefaultResolver.LookupHost(sctx, host)
+	scancel()
+	if good := filter(addrs); len(good) > 0 {
+		return good, nil
+	}
+	var upstreamErr error
+	if strings.TrimSpace(s.DNSUpstream) != "" {
 		port := s.DNSUpstreamPort
 		if port == 0 {
 			port = 53
 		}
-		resolver = &net.Resolver{
+		resolver := &net.Resolver{
 			PreferGo: true,
 			Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
 				d := net.Dialer{Timeout: 4 * time.Second}
 				return d.DialContext(ctx, "udp", net.JoinHostPort(s.DNSUpstream, strconv.Itoa(port)))
 			},
 		}
+		uctx, ucancel := context.WithTimeout(ctx, 4*time.Second)
+		addrs, upstreamErr = resolver.LookupHost(uctx, host)
+		ucancel()
+		if good := filter(addrs); len(good) > 0 {
+			return good, nil
+		}
 	}
-	return resolver.LookupHost(ctx, host)
+	if upstreamErr != nil {
+		return nil, upstreamErr
+	}
+	if sysErr != nil {
+		return nil, sysErr
+	}
+	return nil, fmt.Errorf("no usable public IPv4 for %s", host)
 }
 
 // usableWarpV4 rejects addresses that cannot be a public Cloudflare endpoint,

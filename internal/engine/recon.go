@@ -818,8 +818,11 @@ func prescreenOneMask(ctx context.Context, dev string, w *WarpFile, sess WarpSes
 	if info.Unsupported {
 		return model.ChannelResult{Endpoint: ep, Error: "unsupported"}, true
 	}
+	// A handshake alone is control-plane proof. A candidate may be accepted
+	// only after at least one data-plane echo reply through the probe tunnel.
+	dataOK := info.OK && !info.Torn && info.LossPct < 100
 	res := model.ChannelResult{
-		Endpoint: ep, OK: info.OK && !info.Torn, LossPct: info.LossPct, RTTms: info.RTTms,
+		Endpoint: ep, OK: dataOK, LossPct: info.LossPct, RTTms: info.RTTms,
 		Torn: info.Torn, Mask: mask, Checked: time.Now().UTC().Format(time.RFC3339),
 	}
 	if !info.OK {
@@ -829,6 +832,8 @@ func prescreenOneMask(ctx context.Context, dev string, w *WarpFile, sess WarpSes
 		}
 	} else if info.Torn {
 		res.Error = "torn"
+	} else if info.LossPct >= 100 {
+		res.Error = "no_data"
 	}
 	return res, false
 }

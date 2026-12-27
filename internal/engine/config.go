@@ -28,8 +28,8 @@ func renderConfig(st *model.State, s store.Settings) ([]byte, error) {
 	outbounds := []any{
 		map[string]any{"type": "direct", "tag": "direct"},
 		map[string]any{"type": "block", "tag": "block"},
-		map[string]any{"type": "direct", "tag": "dns-warp-a", "routing_mark": s.RouteMarkA, "domain_resolver": "slot-dns-a"},
-		map[string]any{"type": "direct", "tag": "dns-warp-b", "routing_mark": s.RouteMarkB, "domain_resolver": "slot-dns-b"},
+		map[string]any{"type": "direct", "tag": "dns-warp-a", "routing_mark": s.RouteMarkA},
+		map[string]any{"type": "direct", "tag": "dns-warp-b", "routing_mark": s.RouteMarkB},
 	}
 	var tags []string
 	for _, entry := range st.Vless {
@@ -74,16 +74,6 @@ func renderConfig(st *model.State, s store.Settings) ([]byte, error) {
 					"tag": "remote", "type": "udp",
 					"server": s.DNSUpstream, "server_port": s.DNSUpstreamPort,
 					"detour": "dns-warp-" + primary,
-				},
-				map[string]any{
-					"tag": "slot-dns-a", "type": "udp",
-					"server": s.DNSUpstream, "server_port": s.DNSUpstreamPort,
-					"detour": "dns-warp-a",
-				},
-				map[string]any{
-					"tag": "slot-dns-b", "type": "udp",
-					"server": s.DNSUpstream, "server_port": s.DNSUpstreamPort,
-					"detour": "dns-warp-b",
 				},
 			},
 			"final":          "remote",

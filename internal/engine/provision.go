@@ -176,7 +176,7 @@ func discoverWarpEndpoints(s store.Settings) []string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	addrs, err := lookupDirect(ctx, s, host)
+	addrs, err := lookupPublicHost(ctx, s, host)
 	if err != nil {
 		log.Printf("WARP endpoint discovery %s: %v", host, err)
 		return nil

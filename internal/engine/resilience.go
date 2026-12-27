@@ -165,7 +165,7 @@ func directInternetOK(ctx context.Context, s store.Settings) bool {
 	}
 	host := u.Hostname()
 	if net.ParseIP(host) == nil {
-		ips, lookupErr := lookupDirect(ctx, s, host)
+		ips, lookupErr := lookupPublicHost(ctx, s, host)
 		if lookupErr != nil || len(ips) == 0 {
 			return false
 		}
