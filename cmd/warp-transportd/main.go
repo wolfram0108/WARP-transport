@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"warp-transport/internal/api"
+	"warp-transport/internal/logutil"
 	"warp-transport/internal/orchestrator"
 	"warp-transport/internal/settings"
 	"warp-transport/internal/webui"
@@ -42,6 +44,13 @@ func main() {
 		return
 	}
 	s := settings.Load()
+	if rot, err := logutil.New(settings.LogPath, s.LogMaxBytes, s.LogKeep); err == nil {
+		defer rot.Close()
+		logutil.SetDefault(rot)
+		log.SetOutput(io.MultiWriter(rot, os.Stderr))
+	} else {
+		log.Printf("main log: %v", err)
+	}
 	port := s.PanelPort
 	if port <= 0 || port > 65535 {
 		log.Fatalf("некорректный PANEL_PORT: %d", port)

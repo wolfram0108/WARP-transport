@@ -247,4 +247,58 @@ func TestDrainGracefulWaitsForWebSocketSnapshotEmpty(t *testing.T) {
 	}
 }
 
+func TestDrainGracefulDeadlineFallsBackToForcedClose(t *testing.T) {
+	var mu sync.Mutex
+	present := true
+	mux := http.NewServeMux()
+	mux.HandleFunc("/connections", func(w http.ResponseWriter, r *http.Request) {
+		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				t.Errorf("hijack unsupported")
+				return
+			}
+			conn, rw, err := hj.Hijack()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: test\r\n\r\n")
+			_ = rw.Flush()
+			// Connection persists: graceful drain must hit its safeguard.
+			_ = writeServerWSFrame(conn, []byte(`{"connections":[{"id":"c1","chains":["vless-a"]}]}`))
+			time.Sleep(time.Second)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if present {
+			_, _ = w.Write([]byte(`{"connections":[{"id":"c1","chains":["vless-a"]}]}`))
+		} else {
+			_, _ = w.Write([]byte(`{"connections":[]}`))
+		}
+	})
+	mux.HandleFunc("/connections/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			mu.Lock()
+			present = false
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	e := &Engine{Client: NewClient(strings.TrimPrefix(srv.URL, "http://")), running: true}
+	start := time.Now()
+	out := e.Drain(context.Background(), domain.SlotA, domain.DrainGraceful, 250*time.Millisecond)
+	if !out.Forced || out.Closed != 1 || out.Remaining != 0 || out.RemainingUnknown != 0 {
+		t.Fatalf("deadline must force-close remaining connections: %#v", out)
+	}
+	if elapsed := time.Since(start); elapsed > 900*time.Millisecond {
+		t.Fatalf("graceful drain must not exceed safeguard noticeably, took %v", elapsed)
+	}
+}
+
 var _ = fmt.Sprintf

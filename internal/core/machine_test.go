@@ -772,3 +772,117 @@ func TestProbeTargetUnavailableDoesNotQuarantineCandidate(t *testing.T) {
 		t.Fatalf("search must continue with next candidate after target_unavailable, got %#v", fx)
 	}
 }
+
+func TestActiveProfileRotationUsesHealthyReserveAndRebuildsOldSlot(t *testing.T) {
+	h := setupActiveAndStandby(t)
+	oldEpA := h.slot(domain.SlotA).Endpoint
+	oldGenA := h.slot(domain.SlotA).Generation
+	fx := h.apply(EvCmdRefreshProfiles{At: h.at(time.Second)})
+	var opA uint64
+	for _, p := range effectsOfType[EffectProvisionProfile](fx) {
+		if p.Role == domain.ProfileSlotA {
+			opA = p.OpID
+		}
+	}
+	if opA == 0 {
+		t.Fatalf("refresh must request a new profile for slot-a")
+	}
+	newProf := testProfile(domain.ProfileSlotA, 2)
+	fx = h.apply(EvProvisionResult{OpID: opA, Role: domain.ProfileSlotA, OK: true, Profile: &newProf, StrategyID: "test", At: h.at(time.Second)})
+	if h.m.PendingProfile(domain.ProfileSlotA) == nil {
+		t.Fatalf("new profile must become pending until proven in a new session")
+	}
+	sel := firstSelect(fx)
+	if sel == nil || sel.Slot != domain.SlotB {
+		t.Fatalf("rotating an active slot must switch traffic to the healthy reserve first, got %#v", fx)
+	}
+	if h.slot(domain.SlotA).State != domain.StateActive {
+		t.Fatalf("old Active must stay in service until selector applied, got %s", h.slot(domain.SlotA).State)
+	}
+	fx = h.apply(EvSelectorApplied{At: h.at(time.Second), OpID: sel.OpID, Slot: sel.Slot, Gen: sel.Gen})
+	if h.slot(domain.SlotB).State != domain.StateActive {
+		t.Fatalf("reserve must become Active after selector applied, got %s", h.slot(domain.SlotB).State)
+	}
+	if h.slot(domain.SlotA).State != domain.StateDraining {
+		t.Fatalf("old slot must drain gracefully during rotation, got %s", h.slot(domain.SlotA).State)
+	}
+	dr := effectsOfType[EffectDrain](fx)
+	if len(dr) == 0 || dr[0].Slot != domain.SlotA || dr[0].Mode != domain.DrainGraceful {
+		t.Fatalf("expected graceful drain of old Active, got %#v", fx)
+	}
+	fx = h.apply(EvDrainCompleted{At: h.at(time.Second), Slot: domain.SlotA, Gen: oldGenA, Mode: domain.DrainGraceful})
+	closeFx := effectsOfType[EffectCloseSession](fx)
+	var closeA *EffectCloseSession
+	for i := range closeFx {
+		if closeFx[i].Slot == domain.SlotA {
+			closeA = &closeFx[i]
+		}
+	}
+	if closeA == nil {
+		t.Fatalf("expected CloseSession for rotated slot A")
+	}
+	fx = h.apply(EvSlotClosed{At: h.at(time.Second), OpID: closeA.OpID, Slot: domain.SlotA, Gen: closeA.Gen})
+	openA := firstOpen(fx, domain.SlotA)
+	if openA == nil {
+		t.Fatalf("rotated slot must be recreated with the pending profile, got %#v", fx)
+	}
+	if openA.Profile.Generation != 2 {
+		t.Fatalf("new session must use pending profile generation 2, got %d", openA.Profile.Generation)
+	}
+	if openA.Endpoint != oldEpA {
+		t.Fatalf("profile rotation must reuse the endpoint, got %s want %s", openA.Endpoint, oldEpA)
+	}
+	fx = h.apply(EvSlotOpened{At: h.at(time.Second), OpID: openA.OpID, Slot: domain.SlotA, Gen: openA.Gen})
+	w := firstVerify(fx, domain.SlotA)
+	if w == nil {
+		t.Fatalf("expected W verification of rotated slot")
+	}
+	fx = h.apply(EvWarpObserved{At: h.at(time.Second), OpID: w.OpID, Slot: domain.SlotA, Gen: w.Gen, OK: true, LatencyMS: 150, HTTPStatus: 204, Reason: "ok", TargetID: "probe"})
+	if h.m.PendingProfile(domain.ProfileSlotA) != nil {
+		t.Fatalf("pending profile must be committed after successful W verification")
+	}
+	cur := h.m.Profile(domain.ProfileSlotA)
+	if cur == nil || cur.Generation != 2 {
+		t.Fatalf("current profile must be generation 2 after rotation, got %#v", cur)
+	}
+	fx = h.vOK(domain.SlotA, fx)
+	if h.slot(domain.SlotA).State != domain.StateStandby {
+		t.Fatalf("rotated slot must become Standby after V=OK, got %s", h.slot(domain.SlotA).State)
+	}
+	if h.slot(domain.SlotB).State != domain.StateActive {
+		t.Fatalf("former reserve must remain Active after rotation, got %s", h.slot(domain.SlotB).State)
+	}
+	if len(effectsOfType[EffectSelectSlot](fx)) != 0 {
+		t.Fatalf("completed rotation must not cause another selector switch")
+	}
+}
+
+func TestStopCancelsSearchAndLateProbeResultIsIgnored(t *testing.T) {
+	h := newHarness(t, false, false)
+	fx := h.take()
+	if firstPlan(fx) == nil {
+		fx = h.apply(EvTick{Now: h.at(time.Second)})
+	}
+	plan := firstPlan(fx)
+	fx = h.apply(EvCandidatesPlanned{SearchID: plan.SearchID, Endpoints: []string{"ep1:2408", "ep2:2408"}})
+	probe := firstProbe(fx)
+	if probe == nil {
+		t.Fatalf("expected probe in flight")
+	}
+	fx = h.apply(EvCmdStop{At: h.at(time.Second)})
+	cancels := effectsOfType[EffectCancelSearch](fx)
+	if len(cancels) == 0 || cancels[0].SearchID != probe.SearchID {
+		t.Fatalf("stop with probe in flight must cancel the search, got %#v", fx)
+	}
+	if h.m.Search() != nil {
+		t.Fatalf("search must be cleared after stop")
+	}
+	// A late observation from the cancelled probe must be discarded.
+	h.apply(EvCandidateVerified{OpID: probe.OpID, SearchID: probe.SearchID, Endpoint: probe.Endpoint, LatencyMS: 100, At: h.at(time.Second)})
+	if len(h.m.pool) != 0 {
+		t.Fatalf("late probe result after cancel must not enter pool: %#v", h.m.pool)
+	}
+	if h.m.Running() {
+		t.Fatalf("machine must be stopped")
+	}
+}

@@ -180,6 +180,18 @@ func (r *Recorder) rotateLocked() {
 	}
 }
 
+// SetLimits updates rotation limits for subsequent writes.
+func (r *Recorder) SetLimits(maxBytes int64, keep int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if maxBytes > 0 {
+		r.maxBytes = maxBytes
+	}
+	if keep > 0 {
+		r.keep = keep
+	}
+}
+
 func itoa(n int) string {
 	if n == 0 {
 		return "0"

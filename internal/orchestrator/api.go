@@ -14,6 +14,7 @@ import (
 	"warp-transport/internal/core"
 	"warp-transport/internal/discovery"
 	"warp-transport/internal/domain"
+	"warp-transport/internal/logutil"
 	"warp-transport/internal/provision"
 	"warp-transport/internal/settings"
 	"warp-transport/internal/vless"
@@ -153,6 +154,8 @@ func (o *Orchestrator) UpdateSettings(p SettingsPayload) error {
 	o.provider = provision.NewProvider(next)
 	o.worker = discovery.NewWorker(o.kernel, next)
 	o.cfgMu.Unlock()
+	logutil.UpdateDefaultLimits(next.LogMaxBytes, next.LogKeep)
+	o.rec.SetLimits(next.LogMaxBytes, next.LogKeep)
 	o.engineMu.Lock()
 	o.engine.UpdateSettings(next)
 	o.engineMu.Unlock()
