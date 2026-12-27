@@ -52,6 +52,7 @@ type Settings struct {
 	ProbeTargets        []string
 	ProbeTimeoutSeconds int
 	VProbeTimeoutSeconds int
+	VMaxLatencyMS        int
 	ProbeDialTimeoutSeconds int
 
 	WarpEndpointHost string
@@ -197,6 +198,7 @@ func Save(s Settings) error {
 	w("PROBE_TARGETS", strings.Join(s.ProbeTargets, " "))
 	wi("PROBE_TIMEOUT_SECONDS", s.ProbeTimeoutSeconds)
 	wi("V_PROBE_TIMEOUT_SECONDS", s.VProbeTimeoutSeconds)
+	wi("V_MAX_LATENCY_MS", s.VMaxLatencyMS)
 	wi("PROBE_DIAL_TIMEOUT_SECONDS", s.ProbeDialTimeoutSeconds)
 	w("WARP_ENDPOINT_HOST", s.WarpEndpointHost)
 	w("WARP_ENDPOINT_PORTS", s.WarpEndpointPorts)
@@ -326,6 +328,10 @@ func setValue(s Settings, k, v string) Settings {
 	case "V_PROBE_TIMEOUT_SECONDS":
 		if atoi > 0 {
 			s.VProbeTimeoutSeconds = atoi
+		}
+	case "V_MAX_LATENCY_MS":
+		if atoi > 0 {
+			s.VMaxLatencyMS = atoi
 		}
 	case "PROBE_DIAL_TIMEOUT_SECONDS":
 		if atoi > 0 {

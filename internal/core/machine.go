@@ -1070,6 +1070,11 @@ func (m *Machine) onVlessObserved(e EvVlessObserved, effects *[]Effect) {
 	sl.VLatencyMS = e.LatencyMS
 	sl.VReason = e.Reason
 	m.journalEvent("v_check", map[string]any{"slot": string(e.Slot), "generation": e.Gen, "ok": e.OK, "latency_ms": e.LatencyMS, "reason": e.Reason, "link_id": e.LinkID})
+	if e.OK && m.params.VMaxLatencyMS > 0 && e.LatencyMS > m.params.VMaxLatencyMS {
+		sl.VReason = "v_slow"
+		e.OK = false
+		e.Reason = "v_slow"
+	}
 
 	switch sl.State {
 	case domain.StateVerifyingV, domain.StateWarpReady, domain.StateStandby, domain.StateActivating, domain.StateActive:

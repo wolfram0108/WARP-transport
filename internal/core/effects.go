@@ -21,6 +21,7 @@ type Params struct {
 	CloseRetry            time.Duration
 	DrainTimeout          time.Duration
 	ProvisionRetry        time.Duration
+	VMaxLatencyMS         int
 }
 
 func (p Params) withDefaults() Params {
