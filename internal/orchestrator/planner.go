@@ -42,24 +42,24 @@ func planCandidates(req core.EffectPlanCandidates, s settings.Settings, rng *ran
 	}
 	var out []string
 	seen := map[string]bool{}
-	add := func(ep string) {
+	add := func(ep string) bool {
 		if seen[ep] || avoid(ep) {
-			return
+			return false
 		}
 		seen[ep] = true
 		out = append(out, ep)
+		return true
 	}
 	// Verified pool leads first (canonical preference).
 	for _, ep := range req.Preferred {
 		add(ep)
 	}
 	if req.Mode != domain.SearchBackground {
-		// Canonical anchors next.
+		// Canonical anchors of the primary configured port first: one .1 host
+		// per pool prefix. Other ports' anchors follow the first random batch,
+		// so a dead port cannot delay the first random leads indefinitely.
 		for _, p := range prefixes {
-			ip := p + "1"
-			for _, port := range ports {
-				add(ip + ":" + port)
-			}
+			add(p + "1:" + ports[0])
 		}
 	}
 	// Random hosts batch (portion size comes from configuration).
@@ -69,13 +69,23 @@ func planCandidates(req core.EffectPlanCandidates, s settings.Settings, rng *ran
 	}
 	attempts := 0
 	maxAttempts := batch * 20
-	for len(out) < len(req.Preferred)+batch && attempts < maxAttempts {
+	randomAdded := 0
+	for randomAdded < batch && attempts < maxAttempts {
 		attempts++
 		p := prefixes[rng.Intn(len(prefixes))]
 		host := 2 + rng.Intn(253)
 		ip := fmt.Sprintf("%s%d", p, host)
 		port := ports[rng.Intn(len(ports))]
-		add(ip + ":" + port)
+		if add(ip + ":" + port) {
+			randomAdded++
+		}
+	}
+	if req.Mode != domain.SearchBackground {
+		for _, port := range ports[1:] {
+			for _, p := range prefixes {
+				add(p + "1:" + port)
+			}
+		}
 	}
 	if len(out) == 0 {
 		return nil, true
