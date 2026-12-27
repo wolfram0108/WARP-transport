@@ -9,6 +9,7 @@ import (
 )
 
 const reasonVlessUnreachable = "vless_unreachable"
+const reasonVSlow = "v_slow"
 
 type selectorIntent struct {
 	kind      string // promote | clear | reapply
@@ -553,7 +554,7 @@ func (m *Machine) clearQuarantineForW(ep string) {
 	if rec == nil {
 		return
 	}
-	if rec.Reason == reasonVlessUnreachable {
+	if rec.Reason == reasonVlessUnreachable || rec.Reason == reasonVSlow {
 		return
 	}
 	delete(m.endpoints, ep)
@@ -1069,12 +1070,13 @@ func (m *Machine) onVlessObserved(e EvVlessObserved, effects *[]Effect) {
 	sl.LastChecked = m.now
 	sl.VLatencyMS = e.LatencyMS
 	sl.VReason = e.Reason
-	m.journalEvent("v_check", map[string]any{"slot": string(e.Slot), "generation": e.Gen, "ok": e.OK, "latency_ms": e.LatencyMS, "reason": e.Reason, "link_id": e.LinkID})
 	if e.OK && m.params.VMaxLatencyMS > 0 && e.LatencyMS > m.params.VMaxLatencyMS {
-		sl.VReason = "v_slow"
+		sl.VReason = reasonVSlow
 		e.OK = false
-		e.Reason = "v_slow"
+		e.Reason = reasonVSlow
 	}
+	// Journal and transitions must reflect the effective result after quality filtering.
+	m.journalEvent("v_check", map[string]any{"slot": string(e.Slot), "generation": e.Gen, "ok": e.OK, "latency_ms": e.LatencyMS, "reason": e.Reason, "link_id": e.LinkID})
 
 	switch sl.State {
 	case domain.StateVerifyingV, domain.StateWarpReady, domain.StateStandby, domain.StateActivating, domain.StateActive:
@@ -1118,13 +1120,17 @@ func (m *Machine) onVlessObserved(e EvVlessObserved, effects *[]Effect) {
 		sl.VReason = e.Reason
 		if sl.VFails >= m.params.FailThresholdV {
 			sl.V = domain.CheckFail
+			failReason := reasonVlessUnreachable
+			if e.Reason == reasonVSlow {
+				failReason = reasonVSlow
+			}
 			switch sl.State {
 			case domain.StateVerifyingV, domain.StateWarpReady:
-				m.serviceFailure(e.Slot, reasonVlessUnreachable, "v", effects)
+				m.serviceFailure(e.Slot, failReason, "v", effects)
 			case domain.StateStandby:
-				m.serviceFailure(e.Slot, reasonVlessUnreachable, "v", effects)
+				m.serviceFailure(e.Slot, failReason, "v", effects)
 			case domain.StateActive, domain.StateActivating:
-				m.handleActiveFailure(e.Slot, reasonVlessUnreachable, effects)
+				m.handleActiveFailure(e.Slot, failReason, effects)
 			}
 		} else {
 			m.nextV[e.Slot] = m.now.Add(m.params.ProbePeriod)
@@ -1167,7 +1173,7 @@ func (m *Machine) handleActiveFailure(s domain.SlotID, reason string, effects *[
 }
 
 func failKindOf(reason string) string {
-	if reason == reasonVlessUnreachable {
+	if reason == reasonVlessUnreachable || reason == reasonVSlow {
 		return "v"
 	}
 	return "w"
