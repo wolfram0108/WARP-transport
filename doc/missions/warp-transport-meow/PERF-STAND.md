@@ -127,6 +127,21 @@ tags: [mission, stand, performance, vless, warp, cpu, anchor-home]
 
 **Вывод:** Trojan/TLS на `meow` в 4.3 раза быстрее Reality по скорости direct (54.55 против 12.53 Мбит/с) при CPU 2.94 с против 13.55 с; через WARP — 40.95 Мбит/с при 2.87 с CPU против 10.53 Мбит/с / 15.32 с у Reality. Trojan уже близок к цели ≥50 Мбит/с (direct проходит, через WARP 40.95 — на 18% ниже) и является лучшим шифрованным кандидатом из проверенных. Hysteria2 direct 37.5 Мбит/с (медленнее Trojan), WARP-режим не работает в текущем стенде.
 
+## 4d. VLESS поверх обычного TLS (без Reality) через реальный `meow`
+
+Сервер: Xray 26.7.28 amd64 на `anchor-home:24446`, VLESS TCP + TLS, self-signed RSA2048 CN `git.s38.dev`; DNAT router01 `wt_vlesh`. Клиент `/usr/bin/meow` на client1, VLESS proxy `tls: true`, `skip-cert-verify: true`, `servername: git.s38.dev`, `client-fingerprint: chrome`, без Reality; цель/объём те же (20 МиБ plain HTTP на IP `104.18.37.228`, Host `speed.cloudflare.com`). Direct без mark; WARP mark 1306.
+
+| VLESS+TLS (`meow`) | Direct без WARP | Через WARP `warpk-a` |
+|---|---:|---:|
+| Время, с | **3.386** | **4.770** |
+| Скорость | 6 193 445 Б/с = **49.55 Мбит/с** | 4 396 772 Б/с = **35.17 Мбит/с** |
+| CPU процесса, с | **3.13** | **3.37** |
+| CPU/МиБ | 0.1565 | 0.1685 |
+
+Контроль 256 КиБ: direct `200` TTFB 0.673 с; WARP `200` TTFB 0.991 с.
+
+**Вывод:** замена Reality на обычный TLS в VLESS даёт ускорение в 4 раза относительно Reality (49.55 против 12.53 direct; 35.17 против 10.53 WARP) и снижает CPU в 4–4.5 раза. Это почти совпадает с Trojan/TLS (54.55/40.95) — TLS-слой в `meow` быстрый, тяжёлой была именно Reality-обвязка. До ≥50 Мбит/с через WARP не хватает ~30%: следующий шаг — подбор TLS cipher (ChaCha20 vs AES-GCM), сертификат ECDSA, отпечаток/версия TLS; VLESS Encryption ещё не измерен.
+
 ## 5. Временные ресурсы (проверить и убрать)
 
 После экспериментов на стенде могли остаться:
