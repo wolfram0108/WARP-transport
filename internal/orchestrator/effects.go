@@ -139,7 +139,11 @@ func (o *Orchestrator) startVerifyV(ctx context.Context, e core.EffectVerifyVles
 			return
 		}
 		tag := meow.VlessTag(e.Slot)
-		timeoutMS := s.ProbeTimeoutSeconds * 1000
+		vtimeout := s.VProbeTimeoutSeconds
+		if vtimeout <= 0 {
+			vtimeout = s.ProbeTimeoutSeconds
+		}
+		timeoutMS := vtimeout * 1000
 		delay, ok, reason, _ := o.engine.Client.Delay(ctx, tag, s.ProbeHealthURL, timeoutMS)
 		if !ok && !o.engine.Running() {
 			reason = "core_not_ready"
