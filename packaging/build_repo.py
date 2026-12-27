@@ -16,15 +16,6 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 POSTINST = """#!/bin/sh
 [ -n "${IPKG_INSTROOT:-}" ] && exit 0
 /etc/init.d/warp-transport stop >/dev/null 2>&1 || true
-i=0
-while [ "$i" -lt 10 ]; do
-    pid="$(cat /var/run/warp-transport/singbox.pid 2>/dev/null || true)"
-    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
-        break
-    fi
-    sleep 1
-    i=$((i + 1))
-done
 /etc/init.d/warp-transport enable
 /etc/init.d/warp-transport start
 rm -rf /tmp/luci-modulecache /tmp/luci-indexcache*
@@ -53,7 +44,7 @@ APK_PRERM = """#!/bin/sh
 exit 0
 """
 
-APK_DESCRIPTION = "WARP-транспорт: WARP-каналы и VLESS-туннели до VDS с интерфейсом LuCI"
+APK_DESCRIPTION = "WARP-транспорт: каналы AmneziaWG WARP, VLESS до VDS через meow и интерфейс LuCI"
 APK_DEPENDS = "amneziawg-tools ip-full kmod-amneziawg libc"
 
 

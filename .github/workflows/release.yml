@@ -174,7 +174,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cp internal/store/preflight.conf release-assets/preflight.conf
+          cp internal/settings/preflight.conf release-assets/preflight.conf
           cd release-assets
           ls -lh
           sha256sum *.ipk *.apk preflight.conf > SHA256SUMS
