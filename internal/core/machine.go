@@ -151,13 +151,25 @@ func NewMachine(p Params, seed Seed, profiles domain.ProfileBundle, now time.Tim
 // ---- accessors ----
 
 func (m *Machine) Params() Params               { return m.params }
+func (m *Machine) SetParams(p Params)           { m.params = p.withDefaults() }
 func (m *Machine) Now() time.Time               { return m.now }
 func (m *Machine) Running() bool                { return m.running }
 func (m *Machine) Autostart() bool              { return m.autostart }
+func (m *Machine) SetAutostart(v bool)          { m.autostart = v }
 func (m *Machine) CoreReady() bool              { return m.coreReady }
 func (m *Machine) Epoch() uint64                { return m.epoch }
 func (m *Machine) SearchError() string          { return m.searchError }
 func (m *Machine) Bootstrapped() bool           { return m.bootstrapped }
+
+// CanRestore reports whether any role has a retired profile to roll back to.
+func (m *Machine) CanRestore() bool {
+	for _, role := range domain.ProfileRoles() {
+		if len(m.retired[role]) > 0 {
+			return true
+		}
+	}
+	return false
+}
 
 // Persisted returns an immutable copy of restart-relevant state.
 func (m *Machine) Persisted() Persisted {

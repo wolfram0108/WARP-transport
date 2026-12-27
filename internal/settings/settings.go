@@ -41,6 +41,7 @@ type Settings struct {
 	MTU                   int
 	CheckIntervalSeconds  int
 	FailThreshold         int
+	FailThresholdV        int
 	ProvisionRetrySeconds int
 	ProvisionAttempts     int
 	ProvisionRefreshSeconds int
@@ -181,6 +182,7 @@ func Save(s Settings) error {
 	wi("MTU", s.MTU)
 	wi("CHECK_INTERVAL", s.CheckIntervalSeconds)
 	wi("CHECK_FAIL_THRESHOLD", s.FailThreshold)
+	wi("V_CHECK_FAIL_THRESHOLD", s.FailThresholdV)
 	wi("PROVISION_RETRY_SECONDS", s.ProvisionRetrySeconds)
 	wi("PROVISION_ATTEMPTS", s.ProvisionAttempts)
 	wi("PROVISION_REFRESH_SECONDS", s.ProvisionRefreshSeconds)
@@ -279,6 +281,10 @@ func setValue(s Settings, k, v string) Settings {
 	case "CHECK_FAIL_THRESHOLD":
 		if atoi > 0 {
 			s.FailThreshold = atoi
+		}
+	case "V_CHECK_FAIL_THRESHOLD":
+		if atoi > 0 {
+			s.FailThresholdV = atoi
 		}
 	case "PROVISION_RETRY_SECONDS":
 		if atoi > 0 {

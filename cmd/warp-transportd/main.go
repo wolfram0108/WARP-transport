@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -13,10 +12,9 @@ import (
 	"syscall"
 	"time"
 
-	"warp-transport/internal/engine"
-	"warp-transport/internal/logutil"
-	"warp-transport/internal/server"
-	"warp-transport/internal/store"
+	"warp-transport/internal/api"
+	"warp-transport/internal/orchestrator"
+	"warp-transport/internal/settings"
 	"warp-transport/internal/webui"
 )
 
@@ -43,23 +41,16 @@ func main() {
 		fmt.Println("warp-transportd " + version)
 		return
 	}
-	settings := store.LoadSettings()
-	port := settings.PanelPort
+	s := settings.Load()
+	port := s.PanelPort
 	if port <= 0 || port > 65535 {
 		log.Fatalf("некорректный PANEL_PORT: %d", port)
 	}
-	if rot, err := logutil.New(store.LogPath, settings.LogMaxBytes, settings.LogKeep); err == nil {
-		defer rot.Close()
-		logutil.SetDefault(rot)
-		log.SetOutput(io.MultiWriter(rot, os.Stderr))
-	} else {
-		log.SetOutput(os.Stderr)
+	if err := os.MkdirAll(settings.RunDir, 0700); err != nil {
+		log.Printf("run dir: %v", err)
 	}
-	if avail, err := logutil.New(store.AvailabilityLogPath, settings.AvailabilityMaxBytes, settings.AvailabilityKeep); err == nil {
-		defer avail.Close()
-		logutil.SetAvailability(avail)
-	} else {
-		log.Printf("availability log: %v", err)
+	if err := settings.EnsureUIJSON(port); err != nil {
+		log.Printf("ui.json: %v", err)
 	}
 	// Bind the control port before touching kernel interfaces: a second copy
 	// must fail here without tearing down the running instance.
@@ -69,22 +60,18 @@ func main() {
 		os.Exit(1)
 	}
 	defer ln.Close()
-	d, err := engine.New(version)
+	o, err := orchestrator.New(version)
 	if err != nil {
 		log.Fatalf("init: %v", err)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	engineDone := make(chan struct{})
-	go func() {
-		d.Run(ctx)
-		close(engineDone)
-	}()
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", port),
-		Handler:           server.New(d, webui.Handler()),
+		Handler:           api.New(o, webui.Handler()),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
+	go o.Run(ctx)
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -96,5 +83,5 @@ func main() {
 		log.Printf("http: %v", err)
 		stop()
 	}
-	<-engineDone
+	o.Wait()
 }
