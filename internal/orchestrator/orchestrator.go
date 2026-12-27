@@ -213,7 +213,6 @@ func (o *Orchestrator) getProvider() *provision.Provider {
 // Run is the single event loop. It returns after ctx cancellation and cleanup.
 func (o *Orchestrator) Run(ctx context.Context) {
 	defer close(o.done)
-	defer close(o.stopCh)
 	o.mu.Lock()
 	o.persistAndPublishLocked(time.Now().UTC())
 	o.mu.Unlock()
@@ -223,6 +222,12 @@ func (o *Orchestrator) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			// Unblock workers that deliver events, then let in-flight
+			// effects finish before tearing down shared resources.
+			close(o.stopCh)
+			if !o.waitWorkers(30 * time.Second) {
+				log.Printf("shutdown: background workers still running after safeguard")
+			}
 			o.shutdown()
 			return
 		case ev := <-o.events:
@@ -234,6 +239,23 @@ func (o *Orchestrator) Run(ctx context.Context) {
 
 // Wait blocks until the loop has exited.
 func (o *Orchestrator) Wait() { <-o.done }
+
+// waitWorkers waits up to timeout for in-flight effect goroutines.
+func (o *Orchestrator) waitWorkers(timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		o.wg.Wait()
+		close(done)
+	}()
+	t := time.NewTimer(timeout)
+	defer t.Stop()
+	select {
+	case <-done:
+		return true
+	case <-t.C:
+		return false
+	}
+}
 
 func (o *Orchestrator) tickLoop(ctx context.Context) {
 	t := time.NewTicker(time.Second)
