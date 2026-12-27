@@ -142,7 +142,11 @@ tags: [mission, stand, performance, vless, warp, cpu, anchor-home]
 
 **Вывод:** замена Reality на обычный TLS в VLESS даёт ускорение в 4 раза относительно Reality (49.55 против 12.53 direct; 35.17 против 10.53 WARP) и снижает CPU в 4–4.5 раза. Это почти совпадает с Trojan/TLS (54.55/40.95) — TLS-слой в `meow` быстрый, тяжёлой была именно Reality-обвязка. До ≥50 Мбит/с через WARP не хватает ~30%: следующий шаг — подбор TLS cipher (ChaCha20 vs AES-GCM), сертификат ECDSA, отпечаток/версия TLS; VLESS Encryption ещё не измерен.
 
-## 5. Временные ресурсы (проверить и убрать)
+## 5. Итог для выбора протокола (2026-12-27)
+
+Главная причина низкой скорости на client1 — CPU mipsle на крипто-обработке протокола, не WARP. Лучшие шифрованные варианты на реальном `meow`: Trojan/TLS (54.55 Мбит/с direct, 40.95 WARP) и VLESS+TLS (49.55 direct, 35.17 WARP). VLESS TCP без TLS/Reality (87.9–88.2 Мбит/с) оставлен только как лабораторный эталон и не годится для выдачи клиентам из-за отсутствия шифрования. Reality в `meow`/Xray на mipsle слишком дорог (8–12 Мбит/с). Для разработки на EU VDS формируются три dev-конфига: `wt-dev-vless-tls` (VLESS TCP+TLS, без flow), `wt-dev-vless-tls-vision` (VLESS TCP+TLS, Vision), `wt-dev-trojan-tls` (Trojan/TCP+TLS); самоподписанный сертификат, отдельные порты и реквизиты только в dev-зоне/`.env`. Цель после оптимизации TLS: ≥50 Мбит/с direct и через WARP.
+
+## 6. Временные ресурсы (проверить и убрать)
 
 После экспериментов на стенде могли остаться:
 - на `anchor-home` (LXC 223): `/tmp/xray-test`, `/tmp/wt-anchor-ss.json`, `/tmp/wt-anchor-ss.pid`, `/tmp/wt-anchor-ss.log`, `/tmp/wtweb` (файл blob 50 МиБ), `/tmp/wtweb.pid`, `/tmp/wtweb.log`; процессы Xray shadowsocks `:24445` и python http.server `:24446`;
