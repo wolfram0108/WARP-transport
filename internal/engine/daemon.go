@@ -1191,19 +1191,13 @@ func (d *Daemon) reconcile(ctx context.Context) {
 		d.mu.Lock()
 		d.activeID = ""
 		d.activeTag = ""
-		if errors.Is(err, errNoLinks) {
-			// WARP is still maintained and probed without any VLESS link.
-			d.checked = time.Now().UTC().Format(time.RFC3339)
-			d.mu.Unlock()
-		} else {
-			d.health = "down"
-			d.healthMsg = err.Error()
-			d.checked = time.Now().UTC().Format(time.RFC3339)
-			d.publishLocked()
-			d.mu.Unlock()
-			d.opMu.Unlock()
-			return
-		}
+		d.health = "down"
+		d.healthMsg = err.Error()
+		d.checked = time.Now().UTC().Format(time.RFC3339)
+		d.publishLocked()
+		d.mu.Unlock()
+		d.opMu.Unlock()
+		return
 	}
 	if hasConfig {
 		sum := sha256.Sum256(cfg)
@@ -1308,12 +1302,8 @@ func (d *Daemon) probeAll(ctx context.Context, ids []string) probeResults {
 		if !ready[slot] || d.state.Slots[slot].Endpoint == "" {
 			continue
 		}
-		iface := d.settings.IfaceA
-		if slot == "b" {
-			iface = d.settings.IfaceB
-		}
 		wg.Add(1)
-		go func(slot, iface string) {
+		go func(slot string) {
 			defer wg.Done()
 			fresh := d.kernel.SlotHandshakeFresh(slot, slotHandshakeFreshAge)
 			if !fresh {
@@ -1325,9 +1315,9 @@ func (d *Daemon) probeAll(ctx context.Context, ids []string) probeResults {
 				wch <- warpResult{slot: slot, probe: vlessProbe{OK: true}}
 				return
 			}
-			delay, ok := warpSlotProbe(ctx, iface, probeURL)
+			delay, ok := warpSlotProbe(ctx, d.settings, slot)
 			wch <- warpResult{slot: slot, probe: vlessProbe{OK: ok, DelayMS: delay}}
-		}(slot, iface)
+		}(slot)
 	}
 	wg.Wait()
 	close(wch)

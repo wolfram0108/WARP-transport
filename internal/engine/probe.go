@@ -52,29 +52,47 @@ func warpProbeURL(s store.Settings) string {
 	return u.String()
 }
 
-// warpSlotProbe checks the WARP data path through a neutral health URL bound
-// to the slot interface; it never depends on a VLESS server or link.
-func warpSlotProbe(ctx context.Context, iface, targetURL string) (int, bool) {
-	if iface == "" || targetURL == "" {
-		return 0, false
+// warpSlotProbe checks the slot's existing sing-box outbound. Name resolution
+// runs through sing-box's tunnel DNS, so a router-local fake-IP resolver cannot
+// poison the probe target with a non-routable address.
+func warpSlotProbe(ctx context.Context, s store.Settings, slot string) (int, bool) {
+	return clashDelay(ctx, s, "dns-warp-"+slot)
+}
+
+// lookupDirect resolves a host through the configured upstream instead of the
+// router's local resolver, which may be a fake-IP proxy.
+func lookupDirect(ctx context.Context, s store.Settings, host string) ([]string, error) {
+	if ip := net.ParseIP(host); ip != nil {
+		return []string{host}, nil
 	}
-	cctx, cancel := context.WithTimeout(ctx, 6*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(cctx, "curl", "-s", "-o", "/dev/null",
-		"--interface", iface, "--connect-timeout", "3", "--max-time", "4",
-		"-w", "%{time_connect}", targetURL).Output()
-	if err != nil {
-		return 0, false
+	resolver := net.DefaultResolver
+	if s.DNSUpstream != "" {
+		port := s.DNSUpstreamPort
+		if port == 0 {
+			port = 53
+		}
+		resolver = &net.Resolver{
+			PreferGo: true,
+			Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+				d := net.Dialer{Timeout: 4 * time.Second}
+				return d.DialContext(ctx, "udp", net.JoinHostPort(s.DNSUpstream, strconv.Itoa(port)))
+			},
+		}
 	}
-	seconds, errTime := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
-	if errTime != nil || seconds <= 0 {
-		return 0, false
+	return resolver.LookupHost(ctx, host)
+}
+
+// usableWarpV4 rejects addresses that cannot be a public Cloudflare endpoint,
+// including the 198.18.0.0/15 range commonly used for proxy fake-IP answers.
+func usableWarpV4(ip net.IP) bool {
+	v4 := ip.To4()
+	if v4 == nil {
+		return false
 	}
-	delay := int(seconds*1000 + 0.5)
-	if delay < 1 {
-		delay = 1
+	if v4[0] == 198 && (v4[1] == 18 || v4[1] == 19) {
+		return false
 	}
-	return delay, true
+	return v4.IsGlobalUnicast() && !v4.IsPrivate()
 }
 
 func selectorSet(ctx context.Context, s store.Settings, tag string) error {

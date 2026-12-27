@@ -176,7 +176,7 @@ func discoverWarpEndpoints(s store.Settings) []string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	addrs, err := net.DefaultResolver.LookupHost(ctx, host)
+	addrs, err := lookupDirect(ctx, s, host)
 	if err != nil {
 		log.Printf("WARP endpoint discovery %s: %v", host, err)
 		return nil
@@ -184,11 +184,12 @@ func discoverWarpEndpoints(s store.Settings) []string {
 	var out []string
 	for _, addr := range addrs {
 		ip := net.ParseIP(addr)
-		if ip == nil || ip.To4() == nil {
+		if !usableWarpV4(ip) {
 			continue
 		}
+		ipStr := ip.To4().String()
 		for _, port := range ports {
-			out = append(out, net.JoinHostPort(addr, port))
+			out = append(out, net.JoinHostPort(ipStr, port))
 		}
 	}
 	return out

@@ -163,7 +163,14 @@ func directInternetOK(ctx context.Context, s store.Settings) bool {
 	if err != nil || u.Host == "" {
 		return true
 	}
-	host := u.Host
+	host := u.Hostname()
+	if net.ParseIP(host) == nil {
+		ips, lookupErr := lookupDirect(ctx, s, host)
+		if lookupErr != nil || len(ips) == 0 {
+			return false
+		}
+		host = ips[0]
+	}
 	if !strings.Contains(host, ":") {
 		if u.Scheme == "https" {
 			host += ":443"

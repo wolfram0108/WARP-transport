@@ -10,8 +10,6 @@ import (
 	"warp-transport/internal/store"
 )
 
-var errNoLinks = errors.New("нет добавленных VLESS-ссылок")
-
 func vlessOutbound(tag string, v *VLESS, mark int) map[string]any {
 	return map[string]any{
 		"type": "vless", "tag": tag,
@@ -27,14 +25,11 @@ func vlessOutbound(tag string, v *VLESS, mark int) map[string]any {
 }
 
 func renderConfig(st *model.State, s store.Settings) ([]byte, error) {
-	if len(st.Vless) == 0 {
-		return nil, errNoLinks
-	}
 	outbounds := []any{
 		map[string]any{"type": "direct", "tag": "direct"},
 		map[string]any{"type": "block", "tag": "block"},
-		map[string]any{"type": "direct", "tag": "dns-warp-a", "routing_mark": s.RouteMarkA},
-		map[string]any{"type": "direct", "tag": "dns-warp-b", "routing_mark": s.RouteMarkB},
+		map[string]any{"type": "direct", "tag": "dns-warp-a", "routing_mark": s.RouteMarkA, "domain_resolver": "slot-dns-a"},
+		map[string]any{"type": "direct", "tag": "dns-warp-b", "routing_mark": s.RouteMarkB, "domain_resolver": "slot-dns-b"},
 	}
 	var tags []string
 	for _, entry := range st.Vless {
@@ -80,13 +75,24 @@ func renderConfig(st *model.State, s store.Settings) ([]byte, error) {
 					"server": s.DNSUpstream, "server_port": s.DNSUpstreamPort,
 					"detour": "dns-warp-" + primary,
 				},
+				map[string]any{
+					"tag": "slot-dns-a", "type": "udp",
+					"server": s.DNSUpstream, "server_port": s.DNSUpstreamPort,
+					"detour": "dns-warp-a",
+				},
+				map[string]any{
+					"tag": "slot-dns-b", "type": "udp",
+					"server": s.DNSUpstream, "server_port": s.DNSUpstreamPort,
+					"detour": "dns-warp-b",
+				},
 			},
 			"final":          "remote",
 			"cache_capacity": 4096,
 		},
 		"route": map[string]any{
-			"rules": []any{map[string]any{"inbound": []string{"dns-in"}, "action": "hijack-dns"}},
-			"final": "auto",
+			"rules":                   []any{map[string]any{"inbound": []string{"dns-in"}, "action": "hijack-dns"}},
+			"final":                   "auto",
+			"default_domain_resolver": "remote",
 		},
 		"experimental": map[string]any{"clash_api": map[string]any{"external_controller": s.ClashAPIController}},
 	}
@@ -109,7 +115,15 @@ func renderLiveConfig(v *VLESS, slot string, s store.Settings) ([]byte, error) {
 			map[string]any{"type": "direct", "tag": "direct"},
 			vlessOutbound("vless-probe", v, mark),
 		},
-		"route": map[string]any{"final": "vless-probe"},
+		"dns": map[string]any{
+			"servers": []any{map[string]any{
+				"tag": "remote", "type": "udp",
+				"server": s.DNSUpstream, "server_port": s.DNSUpstreamPort,
+				"detour": "vless-probe",
+			}},
+			"final": "remote",
+		},
+		"route": map[string]any{"final": "vless-probe", "default_domain_resolver": "remote"},
 	}
 	return json.MarshalIndent(cfg, "", "  ")
 }
@@ -154,7 +168,15 @@ func renderRankConfig(w *WarpFile, endpoint string, v *VLESS, s store.Settings) 
 				"detour": "warp-probe", "connect_timeout": "3s",
 			},
 		},
-		"route": map[string]any{"final": "vless-probe", "auto_detect_interface": true},
+		"dns": map[string]any{
+			"servers": []any{map[string]any{
+				"tag": "remote", "type": "udp",
+				"server": s.DNSUpstream, "server_port": s.DNSUpstreamPort,
+				"detour": "vless-probe",
+			}},
+			"final": "remote",
+		},
+		"route": map[string]any{"final": "vless-probe", "auto_detect_interface": true, "default_domain_resolver": "remote"},
 	}
 	return json.MarshalIndent(cfg, "", "  ")
 }
