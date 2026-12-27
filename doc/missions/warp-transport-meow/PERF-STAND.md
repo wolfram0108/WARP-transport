@@ -155,3 +155,15 @@ tags: [mission, stand, performance, vless, warp, cpu, anchor-home]
 - на euserver07: тестовый inbound `:24443` и правило ufw `24443/tcp`, `/tmp`-скрипты; на client1/EU также остатки прежних тестов.
 
 Уборка обязательна до завершения работ; production `:443` на euserver07 не менялся.
+
+## 7. Проверка трёх dev-конфигов на EU VDS через реальный `meow` (WARP)
+
+2026-12-27 ~20:30 UTC. Конфиги на EU `213.193.199.99`: VLESS+TLS без flow `:24451`, VLESS+TLS с Vision `:24451`, Trojan+TLS `:24452`; self-signed ECDSA, `skip-cert-verify`. Клиент `/usr/bin/meow`, YAML из `warp-transport-dev/dev-tunnels/`, `routing-mark: 1306` (`warpk-a`). Цель plain HTTP на IP `104.18.37.228` с `Host: speed.cloudflare.com`; поток 10 МиБ.
+
+| Dev-конфиг | TTFB 256 КиБ | 10 МиБ: время | Скорость | CPU `meow` |
+|---|---:|---:|---:|---:|
+| `wt-dev-vless-tls` | 200 / 0.573 с | 2.215 с | 4 734 135 Б/с = **37.87 Мбит/с** | 1.48 с |
+| `wt-dev-vless-tls-vision` | 200 / 0.570 с | 2.102 с | 4 989 405 Б/с = **39.92 Мбит/с** | **1.11 с** |
+| `wt-dev-trojan-tls` | 200 / 0.569 с | 2.233 с | 4 696 477 Б/с = **37.57 Мбит/с** | 1.41 с |
+
+Все три работают через WARP. Лучший результат — **VLESS+TLS с Vision**: 39.92 Мбит/с и наименьший CPU (1.11 с на 10 МиБ); отставание от цели ≥50 Мбит/с — ~20%, требуется оптимизация TLS (шифр/отпечаток/слот). Реквизиты — только в `.env` (`WT_DEV_*`) и `warp-transport-dev/dev-tunnels/`.
