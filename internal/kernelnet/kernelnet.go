@@ -226,6 +226,9 @@ func (a *Adapter) Open(ctx context.Context, req OpenRequest) error {
 	if err := validateOpenRequest(req); err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// Refuse to touch foreign objects; clean owned leftovers of this target.
 	if a.ifaceExists(t.Iface) && !a.Manifest.Has(KindInterface, ifaceName(t)) {
 		return &OwnershipConflictError{Object: t.Iface, Detail: "interface exists without ownership record"}
@@ -276,8 +279,14 @@ func (a *Adapter) Open(ctx context.Context, req OpenRequest) error {
 	if err := a.ensureModule(); err != nil {
 		return fail(err)
 	}
+	if err := ctx.Err(); err != nil {
+		return fail(err)
+	}
 	if out, err := a.ip("link", "add", "dev", t.Iface, "type", "amneziawg"); err != nil {
 		return fail(fmt.Errorf("create %s: %w (%s)", t.Iface, err, out))
+	}
+	if err := ctx.Err(); err != nil {
+		return fail(err)
 	}
 	addrs := normalizeAddresses(req.Profile.Addresses)
 	var warnings []string
@@ -295,12 +304,18 @@ func (a *Adapter) Open(ctx context.Context, req OpenRequest) error {
 			warnings = append(warnings, fmt.Sprintf("ipv6 %s not added: %v (%s)", addr, err, out))
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return fail(err)
+	}
 	mtu := req.Profile.MTU
 	if mtu <= 0 || mtu > 65535 {
 		return fail(fmt.Errorf("invalid profile MTU %d", mtu))
 	}
 	if out, err := a.ip("link", "set", "dev", t.Iface, "mtu", fmt.Sprintf("%d", mtu), "up"); err != nil {
 		return fail(fmt.Errorf("bring up %s: %w (%s)", t.Iface, err, out))
+	}
+	if err := ctx.Err(); err != nil {
+		return fail(err)
 	}
 	// Exactly one setconf, before routes and traffic.
 	conf := awgConfig(req.Profile, req.Endpoint)
@@ -312,17 +327,29 @@ func (a *Adapter) Open(ctx context.Context, req OpenRequest) error {
 		return fail(err)
 	}
 	_ = os.Chmod(confPath, 0600)
+	if err := ctx.Err(); err != nil {
+		return fail(err)
+	}
 	setErr := a.callSetconf(ctx, t.Iface, confPath)
 	_ = os.Remove(confPath)
 	if setErr != nil {
 		return fail(fmt.Errorf("setconf %s once: %w", t.Iface, setErr))
 	}
+	if err := ctx.Err(); err != nil {
+		return fail(err)
+	}
 	src := strings.Split(addrs.v4[0], "/")[0]
 	if out, err := a.ip("route", "replace", "default", "dev", t.Iface, "src", src, "table", fmt.Sprintf("%d", t.Table)); err != nil {
 		return fail(fmt.Errorf("route table %d: %w (%s)", t.Table, err, out))
 	}
+	if err := ctx.Err(); err != nil {
+		return fail(err)
+	}
 	if out, err := a.ip("rule", "add", "fwmark", t.MarkHex, "lookup", fmt.Sprintf("%d", t.Table), "pref", fmt.Sprintf("%d", t.Pref)); err != nil {
 		return fail(fmt.Errorf("rule pref %d: %w (%s)", t.Pref, err, out))
+	}
+	if err := ctx.Err(); err != nil {
+		return fail(err)
 	}
 	// Verify all owned objects are present before declaring the session open.
 	if !a.ifaceExists(t.Iface) || !a.ruleExists(t) {
@@ -330,6 +357,9 @@ func (a *Adapter) Open(ctx context.Context, req OpenRequest) error {
 	}
 	if _, ok := a.routesInTable(t); !ok {
 		return fail(fmt.Errorf("route verification after open failed for table %d", t.Table))
+	}
+	if err := ctx.Err(); err != nil {
+		return fail(err)
 	}
 	if len(warnings) > 0 {
 		// Warnings are returned to the caller through the error channel only on

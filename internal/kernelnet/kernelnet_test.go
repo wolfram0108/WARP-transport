@@ -271,3 +271,78 @@ func TestRecoverRemovesOwnedLeftoversInClosingOrder(t *testing.T) {
 		t.Fatalf("second recover: %v %v", rec, err)
 	}
 }
+
+type cancelAfterRunner struct {
+	inner  Runner
+	match  string
+	cancel context.CancelFunc
+	done   bool
+}
+
+func (r *cancelAfterRunner) Run(ctx context.Context, name string, args ...string) (string, error) {
+	out, err := r.inner.Run(ctx, name, args...)
+	if !r.done && err == nil && strings.Contains(name+" "+strings.Join(args, " "), r.match) {
+		r.done = true
+		r.cancel()
+	}
+	return out, err
+}
+
+func TestOpenWithCanceledContextCreatesNothing(t *testing.T) {
+	a, fk := newTestAdapter(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := a.Open(ctx, OpenRequest{
+		Target: SlotTarget(domain.SlotA), Generation: 1, OpID: 1,
+		Endpoint: "162.159.192.1:2408", Profile: testProfile(),
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled open must return context.Canceled, got %v", err)
+	}
+	if len(fk.order) != 0 {
+		t.Fatalf("canceled open must not run kernel commands: %v", fk.order)
+	}
+	if len(fk.ifaces) != 0 || len(fk.rules) != 0 || len(fk.routes) != 0 {
+		t.Fatalf("canceled open created kernel objects: %#v", fk)
+	}
+	if len(a.Manifest.Entries()) != 0 {
+		t.Fatalf("canceled open left ownership entries: %#v", a.Manifest.Entries())
+	}
+}
+
+func TestOpenCancelMidwayCleansEverything(t *testing.T) {
+	for _, match := range []string{
+		"link add dev warpk-a type amneziawg",
+		"-4 addr add",
+		"mtu 1280 up",
+		"awg setconf warpk-a",
+		"route replace default",
+		"rule add fwmark",
+	} {
+		t.Run(match, func(t *testing.T) {
+			a, fk := newTestAdapter(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			a.Runner = &cancelAfterRunner{inner: fk, match: match, cancel: cancel}
+			err := a.Open(ctx, OpenRequest{
+				Target: SlotTarget(domain.SlotA), Generation: 4, OpID: 5,
+				Endpoint: "162.159.192.1:2408", Profile: testProfile(),
+			})
+			if err == nil || !errors.Is(err, context.Canceled) {
+				t.Fatalf("open must fail with context.Canceled, got %v", err)
+			}
+			if len(fk.ifaces) != 0 || len(fk.rules) != 0 || len(fk.routes) != 0 {
+				t.Fatalf("canceled open left kernel objects: %#v", fk)
+			}
+			if len(a.Manifest.Entries()) != 0 {
+				t.Fatalf("canceled open left ownership entries: %#v", a.Manifest.Entries())
+			}
+			if _, err := os.Stat(filepath.Join(a.RunDir, "awg-warpk-a.conf")); !os.IsNotExist(err) {
+				t.Fatalf("canceled open left temporary awg config")
+			}
+			if a.Active("a") {
+				t.Fatalf("canceled open must not mark the session active")
+			}
+		})
+	}
+}
