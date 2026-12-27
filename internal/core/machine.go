@@ -19,6 +19,16 @@ type selectorIntent struct {
 	oldActive domain.SlotID
 	mode      domain.DrainMode
 	reason    string
+	linkID    string
+}
+
+// linkRuntime is the runtime-only probe state of one VLESS link on one slot.
+type linkRuntime struct {
+	hasResult bool
+	ok        bool
+	fails     int
+	oks       int
+	latencyMS int
 }
 
 type searchRuntime struct {
@@ -49,6 +59,9 @@ type Machine struct {
 	pool       []domain.Candidate
 	endpoints  map[string]*domain.EndpointRecord
 	vless      []domain.VLESSLink
+	linkProbes map[domain.SlotID]map[string]*linkRuntime
+	slotLink   map[domain.SlotID]string
+	vCursor    map[domain.SlotID]int
 	profiles   map[domain.ProfileRole]*domain.Profile
 	pending    map[domain.ProfileRole]*domain.Profile
 	retired    map[domain.ProfileRole][]domain.Profile
@@ -113,6 +126,8 @@ func NewMachine(p Params, seed Seed, profiles domain.ProfileBundle, now time.Tim
 		provOps:      map[uint64]domain.ProfileRole{}, provInFlight: map[domain.ProfileRole]bool{},
 		provReason: map[domain.ProfileRole]string{}, provRetryAt: map[domain.ProfileRole]time.Time{},
 		provFails: map[domain.ProfileRole]int{}, provErr: map[domain.ProfileRole]string{},
+		linkProbes: map[domain.SlotID]map[string]*linkRuntime{}, slotLink: map[domain.SlotID]string{},
+		vCursor: map[domain.SlotID]int{},
 		rotationEndpoint: map[domain.SlotID]string{}, openingProfileGen: map[domain.SlotID]uint64{},
 	}
 	for _, role := range domain.ProfileRoles() {
@@ -367,14 +382,137 @@ func (m *Machine) other(s domain.SlotID) domain.SlotID {
 }
 
 func (m *Machine) canVerifyV() bool {
-	return m.coreReady && len(m.vless) > 0 && m.vless[0].ID != ""
+	return m.coreReady && m.firstLinkID() != ""
 }
 
-func (m *Machine) vlessLinkID() string {
-	if len(m.vless) == 0 {
-		return ""
+func (m *Machine) firstLinkID() string {
+	for _, l := range m.vless {
+		if l.ID != "" {
+			return l.ID
+		}
 	}
-	return m.vless[0].ID
+	return ""
+}
+
+func (m *Machine) vlessIndex(id string) int {
+	for i, l := range m.vless {
+		if l.ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// linkForSlot returns the link currently selected for a slot's exit.
+func (m *Machine) linkForSlot(s domain.SlotID) string {
+	if m.slotLink == nil {
+		m.slotLink = map[domain.SlotID]string{}
+	}
+	if id := m.slotLink[s]; id != "" && m.vlessIndex(id) >= 0 {
+		return id
+	}
+	id := m.firstLinkID()
+	if id != "" {
+		m.slotLink[s] = id
+	}
+	return id
+}
+
+func (m *Machine) linkRuntimeFor(s domain.SlotID, id string) *linkRuntime {
+	if m.linkProbes == nil {
+		m.linkProbes = map[domain.SlotID]map[string]*linkRuntime{}
+	}
+	byID := m.linkProbes[s]
+	if byID == nil {
+		byID = map[string]*linkRuntime{}
+		m.linkProbes[s] = byID
+	}
+	lr := byID[id]
+	if lr == nil {
+		lr = &linkRuntime{}
+		byID[id] = lr
+	}
+	return lr
+}
+
+func (m *Machine) lookupLinkRuntime(s domain.SlotID, id string) *linkRuntime {
+	if m.linkProbes == nil {
+		return nil
+	}
+	byID := m.linkProbes[s]
+	if byID == nil {
+		return nil
+	}
+	return byID[id]
+}
+
+// findAlternativeLink returns the highest-priority link other than the chosen
+// one whose last probe through the slot succeeded.
+func (m *Machine) findAlternativeLink(s domain.SlotID, chosen string) string {
+	for _, l := range m.vless {
+		if l.ID == "" || l.ID == chosen {
+			continue
+		}
+		if lr := m.lookupLinkRuntime(s, l.ID); lr != nil && lr.hasResult && lr.ok {
+			return l.ID
+		}
+	}
+	return ""
+}
+
+// switchSlotLink changes the exit link of a slot. Traffic of the active (or
+// activating) slot is moved by re-applying the selector with the new tag.
+func (m *Machine) switchSlotLink(s domain.SlotID, linkID, reason string, effects *[]Effect) {
+	m.slotLink[s] = linkID
+	sl := m.slots[s]
+	m.journalEvent("vless_switch", map[string]any{"slot": string(s), "generation": sl.Generation, "link_id": linkID, "reason": reason})
+	if (sl.State == domain.StateActive || sl.State == domain.StateActivating) && m.coreReady {
+		op := m.nextOpID()
+		m.selectorOps[op] = selectorIntent{kind: "reapply", target: s, gen: sl.Generation, oldActive: s, reason: reason, linkID: linkID}
+		*effects = append(*effects, EffectSelectSlot{OpID: op, Slot: s, Gen: sl.Generation, Reapply: true, LinkID: linkID})
+	}
+}
+
+// resetSlotLinks forgets runtime link health of a slot (new session or link
+// list change) and starts over from the highest-priority link.
+func (m *Machine) resetSlotLinks(s domain.SlotID) {
+	delete(m.linkProbes, s)
+	delete(m.slotLink, s)
+	if m.vCursor != nil {
+		m.vCursor[s] = 0
+	}
+}
+
+// VlessLinkStatus returns per-link health as last observed through the slots
+// (the active slot wins) and the link selected for the active slot.
+func (m *Machine) VlessLinkStatus() (map[string]bool, string) {
+	health := map[string]bool{}
+	activeSlot, _ := m.activeSlot()
+	for _, l := range m.vless {
+		if l.ID == "" {
+			continue
+		}
+		if activeSlot != "" {
+			if lr := m.lookupLinkRuntime(activeSlot, l.ID); lr != nil && lr.hasResult {
+				health[l.ID] = lr.ok
+				continue
+			}
+		}
+		for _, s := range domain.Slots() {
+			if lr := m.lookupLinkRuntime(s, l.ID); lr != nil && lr.hasResult {
+				health[l.ID] = lr.ok
+				break
+			}
+		}
+	}
+	active := ""
+	if activeSlot != "" {
+		active = m.linkForSlot(activeSlot)
+	}
+	if active == "" {
+		active = m.firstLinkID()
+	}
+	return health, active
 }
 
 // ---- Apply ----
@@ -759,6 +897,7 @@ func (m *Machine) profileForSlot(s domain.SlotID) *domain.Profile {
 
 func (m *Machine) startOpen(s domain.SlotID, endpoint string, profile *domain.Profile, effects *[]Effect) {
 	sl := m.slots[s]
+	m.resetSlotLinks(s)
 	// Any probe result from a previous generation is stale; never let an
 	// abandoned in-flight op block probes of the new session.
 	delete(m.wOps, s)
@@ -868,8 +1007,9 @@ func (m *Machine) beginSwitch(target, oldActive domain.SlotID, mode domain.Drain
 	m.transition(t, target, domain.StateActivating, "promote")
 	t.Role = domain.RolePrimary
 	op := m.nextOpID()
-	m.selectorOps[op] = selectorIntent{kind: "promote", target: target, gen: t.Generation, oldActive: oldActive, mode: mode, reason: reason}
-	*effects = append(*effects, EffectSelectSlot{OpID: op, Slot: target, Gen: t.Generation})
+	linkID := m.linkForSlot(target)
+	m.selectorOps[op] = selectorIntent{kind: "promote", target: target, gen: t.Generation, oldActive: oldActive, mode: mode, reason: reason, linkID: linkID}
+	*effects = append(*effects, EffectSelectSlot{OpID: op, Slot: target, Gen: t.Generation, LinkID: linkID})
 }
 
 func (m *Machine) beginClear(oldActive domain.SlotID, mode domain.DrainMode, reason string, effects *[]Effect) {
@@ -1042,10 +1182,56 @@ func (m *Machine) startV(s domain.SlotID, effects *[]Effect) {
 	if sl.State == domain.StateWarpReady {
 		m.transition(sl, s, domain.StateVerifyingV, "vless_configured_and_core_ready")
 	}
+	if m.vCursor == nil {
+		m.vCursor = map[domain.SlotID]int{}
+	}
+	m.vCursor[s] = 0
+	m.emitVProbe(s, effects)
+}
+
+// emitVProbe starts the next link probe of the slot's current round.
+func (m *Machine) emitVProbe(s domain.SlotID, effects *[]Effect) {
+	sl := m.slots[s]
+	cur := m.vCursor[s]
+	if cur >= len(m.vless) || m.vOps[s] != 0 {
+		return
+	}
+	link := m.vless[cur]
+	if link.ID == "" {
+		return
+	}
+	m.vCursor[s] = cur + 1
 	op := m.nextOpID()
 	m.vOps[s] = op
+	*effects = append(*effects, EffectVerifyVless{OpID: op, Slot: s, Gen: sl.Generation, LinkID: link.ID})
+}
+
+// continueV probes the remaining links of the round back-to-back; only the
+// end of a full round schedules the next periodic probe.
+func (m *Machine) continueV(s domain.SlotID, effects *[]Effect) {
+	sl := m.slots[s]
+	switch sl.State {
+	case domain.StateWarpReady, domain.StateVerifyingV, domain.StateStandby, domain.StateActivating, domain.StateActive:
+	default:
+		m.vCursor[s] = 0
+		return
+	}
+	if m.vOps[s] != 0 {
+		return
+	}
+	if !m.canVerifyV() {
+		m.vCursor[s] = 0
+		return
+	}
+	for m.vCursor[s] < len(m.vless) && m.vless[m.vCursor[s]].ID == "" {
+		m.vCursor[s]++
+	}
+	if m.vCursor[s] < len(m.vless) {
+		m.emitVProbe(s, effects)
+		return
+	}
+	m.vCursor[s] = 0
 	m.nextV[s] = m.now.Add(m.params.ProbePeriod)
-	*effects = append(*effects, EffectVerifyVless{OpID: op, Slot: s, Gen: sl.Generation, LinkID: m.vlessLinkID()})
 }
 
 func (m *Machine) onWarpObserved(e EvWarpObserved, effects *[]Effect) {
@@ -1153,20 +1339,13 @@ func (m *Machine) onVlessObserved(e EvVlessObserved, effects *[]Effect) {
 		sl.VReason = reasonVSlow
 		e.Reason = reasonVSlow
 	}
-	if m.vSlowStreak == nil {
-		m.vSlowStreak = map[domain.SlotID]int{}
-	}
-	if e.OK && e.Reason == reasonVSlow {
-		m.vSlowStreak[e.Slot]++
-	} else {
-		m.vSlowStreak[e.Slot] = 0
-	}
 	// Journal and transitions must reflect the effective result after quality filtering.
 	m.journalEvent("v_check", map[string]any{"slot": string(e.Slot), "generation": e.Gen, "ok": e.OK, "latency_ms": e.LatencyMS, "reason": e.Reason, "link_id": e.LinkID})
 
 	switch sl.State {
 	case domain.StateVerifyingV, domain.StateWarpReady, domain.StateStandby, domain.StateActivating, domain.StateActive:
 	default:
+		m.vCursor[e.Slot] = 0
 		return
 	}
 
@@ -1179,45 +1358,98 @@ func (m *Machine) onVlessObserved(e EvVlessObserved, effects *[]Effect) {
 		if m.canVerifyV() && sl.State == domain.StateWarpReady {
 			m.nextV[e.Slot] = m.now.Add(m.params.ProbePeriod)
 		}
+		m.vCursor[e.Slot] = 0
 		m.reconcile(effects)
 		return
 	}
 
+	chosen := m.linkForSlot(e.Slot)
+	if e.LinkID == "" {
+		// Untagged observations belong to the currently selected link.
+		e.LinkID = chosen
+	}
+	if m.vSlowStreak == nil {
+		m.vSlowStreak = map[domain.SlotID]int{}
+	}
+	lr := m.linkRuntimeFor(e.Slot, e.LinkID)
+	lr.hasResult = true
+	lr.latencyMS = e.LatencyMS
 	if e.OK {
-		sl.V = domain.CheckOK
-		sl.VFails = 0
-		m.clearQuarantineForV(sl.Endpoint)
-		switch sl.State {
-		case domain.StateVerifyingV:
-			m.transition(sl, e.Slot, domain.StateStandby, "v_verified")
-			sl.Role = domain.RoleReserve
-			m.nextV[e.Slot] = m.now.Add(m.params.ProbePeriod)
-			m.nextW[e.Slot] = m.now.Add(m.params.ProbePeriod)
-		case domain.StateWarpReady:
-			// Late success after returning to WarpReady.
-			m.transition(sl, e.Slot, domain.StateStandby, "v_verified")
-			sl.Role = domain.RoleReserve
-			m.nextV[e.Slot] = m.now.Add(m.params.ProbePeriod)
-		case domain.StateStandby, domain.StateActivating, domain.StateActive:
-			m.nextV[e.Slot] = m.now.Add(m.params.ProbePeriod)
-		}
+		lr.ok = true
+		lr.fails = 0
+		lr.oks++
 	} else {
-		sl.VFails++
-		sl.VReason = e.Reason
-		if sl.VFails >= m.params.FailThresholdV {
-			sl.V = domain.CheckFail
+		lr.ok = false
+		lr.oks = 0
+		lr.fails++
+	}
+
+	if e.LinkID == chosen {
+		if e.OK {
+			if e.Reason == reasonVSlow {
+				m.vSlowStreak[e.Slot]++
+			} else {
+				m.vSlowStreak[e.Slot] = 0
+			}
+			sl.V = domain.CheckOK
+			sl.VFails = 0
+			m.clearQuarantineForV(sl.Endpoint)
 			switch sl.State {
-			case domain.StateVerifyingV, domain.StateWarpReady:
-				m.serviceFailure(e.Slot, reasonVlessUnreachable, "v", effects)
-			case domain.StateStandby:
-				m.serviceFailure(e.Slot, reasonVlessUnreachable, "v", effects)
-			case domain.StateActive, domain.StateActivating:
-				m.handleActiveFailure(e.Slot, reasonVlessUnreachable, effects)
+			case domain.StateVerifyingV:
+				m.transition(sl, e.Slot, domain.StateStandby, "v_verified")
+				sl.Role = domain.RoleReserve
+				m.nextW[e.Slot] = m.now.Add(m.params.ProbePeriod)
+			case domain.StateWarpReady:
+				// Late success after returning to WarpReady.
+				m.transition(sl, e.Slot, domain.StateStandby, "v_verified")
+				sl.Role = domain.RoleReserve
 			}
 		} else {
-			m.nextV[e.Slot] = m.now.Add(m.params.ProbePeriod)
+			m.vSlowStreak[e.Slot] = 0
+			sl.VFails = lr.fails
+			sl.VReason = e.Reason
+			if sl.VFails >= m.params.FailThresholdV {
+				if alt := m.findAlternativeLink(e.Slot, chosen); alt != "" {
+					m.switchSlotLink(e.Slot, alt, "vless_link_failover", effects)
+					sl.V = domain.CheckOK
+					sl.VFails = 0
+					sl.VReason = ""
+					m.vSlowStreak[e.Slot] = 0
+					if alr := m.lookupLinkRuntime(e.Slot, alt); alr != nil {
+						sl.VLatencyMS = alr.latencyMS
+					}
+					if sl.State == domain.StateVerifyingV || sl.State == domain.StateWarpReady {
+						m.transition(sl, e.Slot, domain.StateStandby, "v_verified")
+						sl.Role = domain.RoleReserve
+						m.nextW[e.Slot] = m.now.Add(m.params.ProbePeriod)
+					}
+				} else {
+					sl.V = domain.CheckFail
+					switch sl.State {
+					case domain.StateVerifyingV, domain.StateWarpReady, domain.StateStandby:
+						m.serviceFailure(e.Slot, reasonVlessUnreachable, "v", effects)
+					case domain.StateActive, domain.StateActivating:
+						m.handleActiveFailure(e.Slot, reasonVlessUnreachable, effects)
+					}
+				}
+			}
+		}
+	} else if e.OK {
+		// A working higher-priority link wins back only after a streak of
+		// successes while the currently selected link is still working.
+		chosenIdx := m.vlessIndex(chosen)
+		linkIdx := m.vlessIndex(e.LinkID)
+		cur := m.lookupLinkRuntime(e.Slot, chosen)
+		if linkIdx >= 0 && linkIdx < chosenIdx && lr.oks >= m.params.FailThresholdV && cur != nil && cur.hasResult && cur.ok {
+			m.switchSlotLink(e.Slot, e.LinkID, "vless_link_recover", effects)
+			sl.V = domain.CheckOK
+			sl.VFails = 0
+			sl.VReason = e.Reason
+			sl.VLatencyMS = e.LatencyMS
+			m.vSlowStreak[e.Slot] = 0
 		}
 	}
+	m.continueV(e.Slot, effects)
 	m.reconcile(effects)
 }
 
@@ -1777,20 +2009,17 @@ func (m *Machine) onCoreReady(effects *[]Effect) {
 			}
 		case domain.StateStandby, domain.StateActive:
 			// V status was reset to Unknown on CoreExit; re-probe now.
-			m.nextV[s] = m.now
 			if m.vOps[s] == 0 && m.canVerifyV() {
-				op := m.nextOpID()
-				m.vOps[s] = op
-				m.nextV[s] = m.now.Add(m.params.ProbePeriod)
-				*effects = append(*effects, EffectVerifyVless{OpID: op, Slot: s, Gen: sl.Generation, LinkID: m.vlessLinkID()})
+				m.startV(s, effects)
 			}
 		}
 	}
 	// Re-apply the selector for the active slot after every engine start.
 	if as, a := m.activeSlot(); a != nil && a.Generation > 0 {
 		op := m.nextOpID()
-		m.selectorOps[op] = selectorIntent{kind: "reapply", target: as, gen: a.Generation, oldActive: as, reason: "core_ready"}
-		*effects = append(*effects, EffectSelectSlot{OpID: op, Slot: as, Gen: a.Generation, Reapply: true})
+		linkID := m.linkForSlot(as)
+		m.selectorOps[op] = selectorIntent{kind: "reapply", target: as, gen: a.Generation, oldActive: as, reason: "core_ready", linkID: linkID}
+		*effects = append(*effects, EffectSelectSlot{OpID: op, Slot: as, Gen: a.Generation, Reapply: true, LinkID: linkID})
 	}
 	m.reconcile(effects)
 }
@@ -1814,6 +2043,10 @@ func (m *Machine) onCoreExit(e EvCoreExit) {
 
 func (m *Machine) applyVlessChange(links []domain.VLESSLink, effects *[]Effect) {
 	m.vless = append([]domain.VLESSLink(nil), links...)
+	m.linkProbes = map[domain.SlotID]map[string]*linkRuntime{}
+	m.slotLink = map[domain.SlotID]string{}
+	m.vCursor = map[domain.SlotID]int{}
+	m.vSlowStreak = map[domain.SlotID]int{}
 	for _, s := range domain.Slots() {
 		sl := m.slots[s]
 		sl.V = domain.CheckUnknown
@@ -1888,25 +2121,12 @@ func (m *Machine) tick(effects *[]Effect) {
 				m.startW(s, effects)
 			}
 		}
-		// V probes.
+		// V probes: each due period starts a sequential round over all links.
 		switch sl.State {
-		case domain.StateWarpReady:
-			if m.canVerifyV() && m.vOps[s] == 0 && !m.now.Before(m.nextV[s]) {
+		case domain.StateWarpReady, domain.StateVerifyingV, domain.StateStandby, domain.StateActive:
+			if m.canVerifyV() && m.vOps[s] == 0 && m.vCursor[s] == 0 && !m.now.Before(m.nextV[s]) {
 				m.startV(s, effects)
 			}
-		case domain.StateVerifyingV, domain.StateStandby, domain.StateActive:
-			if m.canVerifyV() && m.vOps[s] == 0 && !m.now.Before(m.nextV[s]) {
-				op := m.nextOpID()
-				m.vOps[s] = op
-				m.nextV[s] = m.now.Add(m.params.ProbePeriod)
-				*effects = append(*effects, EffectVerifyVless{OpID: op, Slot: s, Gen: sl.Generation, LinkID: m.vlessLinkID()})
-			}
-		}
-		if sl.State == domain.StateActive && sl.V == domain.CheckUnknown && m.canVerifyV() && m.vOps[s] == 0 && !m.now.Before(m.nextV[s]) {
-			op := m.nextOpID()
-			m.vOps[s] = op
-			m.nextV[s] = m.now.Add(m.params.ProbePeriod)
-			*effects = append(*effects, EffectVerifyVless{OpID: op, Slot: s, Gen: sl.Generation, LinkID: m.vlessLinkID()})
 		}
 	}
 	// Selector retry after rejected reapply.
@@ -1914,8 +2134,9 @@ func (m *Machine) tick(effects *[]Effect) {
 		if as, a := m.activeSlot(); a != nil && a.Generation > 0 && m.coreReady {
 			m.selectorRetryAt = time.Time{}
 			op := m.nextOpID()
-			m.selectorOps[op] = selectorIntent{kind: "reapply", target: as, gen: a.Generation, oldActive: as, reason: "retry"}
-			*effects = append(*effects, EffectSelectSlot{OpID: op, Slot: as, Gen: a.Generation, Reapply: true})
+			linkID := m.linkForSlot(as)
+			m.selectorOps[op] = selectorIntent{kind: "reapply", target: as, gen: a.Generation, oldActive: as, reason: "retry", linkID: linkID}
+			*effects = append(*effects, EffectSelectSlot{OpID: op, Slot: as, Gen: a.Generation, Reapply: true, LinkID: linkID})
 		}
 	}
 	m.reconcile(effects)

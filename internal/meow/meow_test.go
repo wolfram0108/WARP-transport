@@ -302,3 +302,33 @@ func TestDrainGracefulDeadlineFallsBackToForcedClose(t *testing.T) {
 }
 
 var _ = fmt.Sprintf
+
+func TestRenderYAMLMultipleLinksAndSlotTags(t *testing.T) {
+	base := testLinks()[0]
+	links := []domain.VLESSLink{base, {ID: "l2", URL: base.URL}}
+	out, err := RenderYAML(links, 10810, "")
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	text := string(out)
+	for _, want := range []string{
+		`name: "vless-l2-a"`, `name: "vless-l2-b"`,
+		`- "vless-l2-a"`, `- "vless-l2-b"`,
+		`name: "vless-a"`, `name: "vless-b"`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("rendered YAML missing %q:\n%s", want, text)
+		}
+	}
+	conns := []Connection{
+		{ID: "c1", Chains: []string{"vless-l2-b", "auto"}},
+		{ID: "c2", Chains: []string{"vless-a", "auto"}},
+		{ID: "c3", Chains: []string{"vless-l2-a"}},
+	}
+	if got := ConnectionsForSlot(conns, domain.SlotB); len(got) != 1 || got[0].ID != "c1" {
+		t.Fatalf("slot b must match the second link tag too, got %#v", got)
+	}
+	if got := ConnectionsForSlot(conns, domain.SlotA); len(got) != 2 {
+		t.Fatalf("slot a must match both link tags, got %#v", got)
+	}
+}

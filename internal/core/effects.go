@@ -273,6 +273,7 @@ type EffectSelectSlot struct {
 	Slot    domain.SlotID // empty means clear/block selector
 	Gen     uint64
 	Reapply bool
+	LinkID  string // VLESS link whose exit tag must be selected
 }
 type EffectDrain struct {
 	OpID    uint64

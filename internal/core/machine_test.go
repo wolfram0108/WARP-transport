@@ -1054,3 +1054,93 @@ func TestScheduledRefreshFiresOnTimeAndRetriesAfterFailure(t *testing.T) {
 		t.Fatalf("refresh path must be tunnel for own-tunnel strategy, got %q", path)
 	}
 }
+
+func TestMultiLinkFailoverAndRecovery(t *testing.T) {
+	links := []domain.VLESSLink{{ID: "l1", URL: "vless://l1"}, {ID: "l2", URL: "vless://l2"}}
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	m := NewMachine(testParams(), Seed{Epoch: 1, Vless: links}, testBundle(), now)
+	m.Apply(EvCoreReady{At: now, Pid: 100})
+	h := &harness{t: t, m: m, now: now}
+	h.buf = append(h.buf, m.Apply(EvCmdStart{At: now})...)
+	fx := h.driveBootstrap([]string{"ep1:2408", "ep2:2408", "ep3:2408"}, []int{100, 100, 100})
+	fx = h.openAndWarpReady(domain.SlotA)
+	v := firstVerifyV(fx, domain.SlotA)
+	if v == nil || v.LinkID != "l1" {
+		t.Fatalf("first probe must use primary link l1, got %#v", v)
+	}
+	fx = h.apply(EvVlessObserved{At: h.at(time.Second), OpID: v.OpID, Slot: domain.SlotA, Gen: v.Gen, LinkID: "l1", OK: false, Reason: "vless_unreachable"})
+	v = firstVerifyV(fx, domain.SlotA)
+	if v == nil || v.LinkID != "l2" {
+		t.Fatalf("after l1 miss the round must probe l2, got %#v", v)
+	}
+	fx = h.apply(EvVlessObserved{At: h.at(time.Second), OpID: v.OpID, Slot: domain.SlotA, Gen: v.Gen, LinkID: "l2", OK: true, LatencyMS: 120, Reason: "ok"})
+	if h.slot(domain.SlotA).State != domain.StateVerifyingV {
+		t.Fatalf("one miss must not fail the slot over, state=%s", h.slot(domain.SlotA).State)
+	}
+	// Second round: l1 reaches the fail threshold; the slot fails over to l2.
+	fx = h.tick(10 * time.Second)
+	v = firstVerifyV(fx, domain.SlotA)
+	if v == nil || v.LinkID != "l1" {
+		t.Fatalf("next round must probe l1 first, got %#v", v)
+	}
+	fx = h.apply(EvVlessObserved{At: h.at(time.Second), OpID: v.OpID, Slot: domain.SlotA, Gen: v.Gen, LinkID: "l1", OK: false, Reason: "vless_unreachable"})
+	var promotion []Effect
+	promotion = append(promotion, fx...)
+	v = firstVerifyV(fx, domain.SlotA)
+	if v == nil || v.LinkID != "l2" {
+		t.Fatalf("after failover the round continues with l2, got %#v", v)
+	}
+	fx = h.apply(EvVlessObserved{At: h.at(time.Second), OpID: v.OpID, Slot: domain.SlotA, Gen: v.Gen, LinkID: "l2", OK: true, LatencyMS: 120, Reason: "ok"})
+	promotion = append(promotion, fx...)
+	var sel *EffectSelectSlot
+	for _, e := range effectsOfType[EffectSelectSlot](promotion) {
+		if e.Slot == domain.SlotA {
+			c := e
+			sel = &c
+		}
+	}
+	if sel == nil || sel.LinkID != "l2" {
+		t.Fatalf("promotion must select the l2 tag, got %#v", fx)
+	}
+	fx = h.apply(EvSelectorApplied{At: h.at(time.Second), OpID: sel.OpID, Slot: domain.SlotA, Gen: sel.Gen})
+	// Recovery: two consecutive OK rounds of l1 win the exit back from l2.
+	var recoveryFx []Effect
+	for round := 0; round < 2; round++ {
+		fx = h.tick(10 * time.Second)
+		v = firstVerifyV(fx, domain.SlotA)
+		if v == nil || v.LinkID != "l1" {
+			t.Fatalf("round %d must probe l1, got %#v", round, v)
+		}
+		fx = h.apply(EvVlessObserved{At: h.at(time.Second), OpID: v.OpID, Slot: domain.SlotA, Gen: v.Gen, LinkID: "l1", OK: true, LatencyMS: 110, Reason: "ok"})
+		if round == 0 && m.linkForSlot(domain.SlotA) != "l2" {
+			t.Fatalf("one success is not enough to win back, chosen=%s", m.linkForSlot(domain.SlotA))
+		}
+		if round == 1 {
+			recoveryFx = fx
+		}
+		v = firstVerifyV(fx, domain.SlotA)
+		if v == nil || v.LinkID != "l2" {
+			t.Fatalf("round %d must still probe l2, got %#v", round, v)
+		}
+		fx = h.apply(EvVlessObserved{At: h.at(time.Second), OpID: v.OpID, Slot: domain.SlotA, Gen: v.Gen, LinkID: "l2", OK: true, LatencyMS: 120, Reason: "ok"})
+	}
+	if m.linkForSlot(domain.SlotA) != "l1" {
+		t.Fatalf("l1 must win back after the threshold streak, chosen=%s", m.linkForSlot(domain.SlotA))
+	}
+	if h.slot(domain.SlotA).State != domain.StateActive {
+		t.Fatalf("active slot must stay Active during a link switch, got %s", h.slot(domain.SlotA).State)
+	}
+	found := false
+	for _, e := range effectsOfType[EffectSelectSlot](recoveryFx) {
+		if e.Slot == domain.SlotA && e.LinkID == "l1" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("recovery must re-apply the selector with the l1 tag, got %#v", recoveryFx)
+	}
+	health, active := m.VlessLinkStatus()
+	if active != "l1" || !health["l1"] || !health["l2"] {
+		t.Fatalf("unexpected link status active=%s health=%v", active, health)
+	}
+}

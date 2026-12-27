@@ -161,14 +161,14 @@ func (c *Client) CloseConnection(ctx context.Context, id string) error {
 	return nil
 }
 
-// ConnectionsForSlot filters connections whose chains contain the slot's
-// VLESS tag (never by position and never by rule name).
+// ConnectionsForSlot filters connections whose chains contain any VLESS tag
+// of the slot, whichever link the connection used (never by position and
+// never by rule name).
 func ConnectionsForSlot(list []Connection, slot domain.SlotID) []Connection {
-	tag := VlessTag(slot)
 	var out []Connection
 	for _, c := range list {
 		for _, ch := range c.Chains {
-			if ch == tag {
+			if IsVlessTagForSlot(ch, slot) {
 				out = append(out, c)
 				break
 			}

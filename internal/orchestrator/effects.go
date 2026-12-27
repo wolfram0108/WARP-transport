@@ -14,6 +14,20 @@ import (
 	"warp-transport/internal/wprobe"
 )
 
+// vlessTag resolves the engine proxy tag for a slot and configured link. An
+// empty or unknown link ID falls back to the first link's tag.
+func (o *Orchestrator) vlessTag(slot domain.SlotID, linkID string) string {
+	o.mu.Lock()
+	links := o.machine.Vless()
+	o.mu.Unlock()
+	for i, l := range links {
+		if l.ID == linkID {
+			return meow.VlessTagFor(slot, l.ID, i)
+		}
+	}
+	return meow.VlessTag(slot)
+}
+
 func (o *Orchestrator) executeEffects(ctx context.Context, effects []core.Effect) {
 	for _, eff := range effects {
 		switch e := eff.(type) {
@@ -138,7 +152,7 @@ func (o *Orchestrator) startVerifyV(ctx context.Context, e core.EffectVerifyVles
 			o.post(core.EvVlessObserved{At: time.Now().UTC(), OpID: e.OpID, Slot: e.Slot, Gen: e.Gen, LinkID: e.LinkID, Tag: meow.VlessTag(e.Slot), OK: false, Reason: "core_not_ready"})
 			return
 		}
-		tag := meow.VlessTag(e.Slot)
+		tag := o.vlessTag(e.Slot, e.LinkID)
 		vtimeout := s.VProbeTimeoutSeconds
 		if vtimeout <= 0 {
 			vtimeout = s.ProbeTimeoutSeconds
@@ -162,7 +176,7 @@ func (o *Orchestrator) startSelect(ctx context.Context, e core.EffectSelectSlot)
 		}
 		target := meow.BlockTarget
 		if e.Slot != "" {
-			target = meow.VlessTag(e.Slot)
+			target = o.vlessTag(e.Slot, e.LinkID)
 		}
 		if err := o.engine.Client.Select(ctx, target); err != nil {
 			o.post(core.EvSelectorRejected{At: time.Now().UTC(), OpID: e.OpID, Slot: e.Slot, Gen: e.Gen, Reason: "selector_api_error"})

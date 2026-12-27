@@ -134,26 +134,18 @@ func (o *Orchestrator) buildSnapshotLocked(now time.Time) Snapshot {
 	}
 
 	// VLESS links (only non-secret fields).
-	anyVOK, anyVFAIL := false, false
-	for _, s := range domain.Slots() {
-		if sl := p.Slots[s]; sl != nil {
-			if sl.V == domain.CheckOK {
-				anyVOK = true
-			}
-			if sl.V == domain.CheckFail {
-				anyVFAIL = true
-			}
-		}
-	}
+	health, activeLink := o.machine.VlessLinkStatus()
 	for i, l := range p.Vless {
-		vi := VlessInfo{ID: l.ID, Primary: i == 0, Active: i == 0 && running}
+		vi := VlessInfo{ID: l.ID, Primary: i == 0, Active: l.ID == activeLink && running, Healthy: true}
 		if parsed, err := vless.Parse(l.URL); err == nil {
 			pub := parsed.Public()
 			vi.Host, vi.Port, vi.Flow = pub.Host, pub.Port, pub.Flow
 		} else {
 			vi.Host = "некорректная ссылка"
 		}
-		vi.Healthy = anyVOK || !anyVFAIL
+		if h, ok := health[l.ID]; ok {
+			vi.Healthy = h
+		}
 		snap.Vless = append(snap.Vless, vi)
 	}
 
