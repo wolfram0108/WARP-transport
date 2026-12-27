@@ -1,0 +1,731 @@
+package core
+
+import (
+	"testing"
+	"time"
+
+	"warp-transport/internal/domain"
+)
+
+type harness struct {
+	t   *testing.T
+	m   *Machine
+	now time.Time
+	buf []Effect
+}
+
+func testParams() Params {
+	return Params{
+		ProbePeriod:        10 * time.Second,
+		FailThresholdW:     2,
+		FailThresholdV:     2,
+		QuarantineBase:     30 * time.Second,
+		QuarantineMax:      3600 * time.Second,
+		CandidateTTL:       300 * time.Second,
+		BootstrapTarget:    3,
+		BootstrapDeadline:  180 * time.Second,
+		BackgroundBatch:    10,
+		CloseRetry:         2 * time.Second,
+		DrainTimeout:       15 * time.Second,
+		ProvisionRetry:     30 * time.Second,
+	}
+}
+
+func testProfile(role domain.ProfileRole, gen uint64) domain.Profile {
+	return domain.Profile{
+		Role: role, Generation: gen, SchemaVersion: domain.SchemaVersion,
+		PrivateKey: "cHJpdmF0ZQ==", PeerPublicKey: "cGVlcg==",
+		Addresses: []string{"172.16.0.2/32", "2606:4700:110::2/128"},
+		Amnezia:   domain.AmneziaParams{Jc: 6, Jmin: 10, Jmax: 50, H1: 1, H2: 2, H3: 3, H4: 4},
+		MTU: 1280,
+	}
+}
+
+func testBundle() domain.ProfileBundle {
+	return domain.ProfileBundle{
+		SchemaVersion: domain.SchemaVersion,
+		Current: map[domain.ProfileRole]*domain.Profile{
+			domain.ProfileSlotA: {Role: domain.ProfileSlotA, Generation: 1, PrivateKey: "a", PeerPublicKey: "p", Addresses: []string{"172.16.0.2/32"}, MTU: 1280},
+			domain.ProfileSlotB: {Role: domain.ProfileSlotB, Generation: 1, PrivateKey: "b", PeerPublicKey: "p", Addresses: []string{"172.16.0.2/32"}, MTU: 1280},
+			domain.ProfileProbe: {Role: domain.ProfileProbe, Generation: 1, PrivateKey: "q", PeerPublicKey: "p", Addresses: []string{"172.16.0.2/32"}, MTU: 1280},
+		},
+		Pending: map[domain.ProfileRole]*domain.Profile{},
+		Retired: map[domain.ProfileRole][]domain.Profile{},
+	}
+}
+
+func newHarness(t *testing.T, vless bool, coreReady bool) *harness {
+	t.Helper()
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	seed := Seed{Epoch: 1}
+	pb := testBundle()
+	if vless {
+		seed.Vless = []domain.VLESSLink{{ID: "l1", URL: "vless://test"}}
+	}
+	m := NewMachine(testParams(), seed, pb, now)
+	if coreReady {
+		m.Apply(EvCoreReady{At: now, Pid: 100})
+	}
+	h := &harness{t: t, m: m, now: now}
+	h.buf = append(h.buf, h.m.Apply(EvCmdStart{At: now})...)
+	return h
+}
+
+func (h *harness) at(d time.Duration) time.Time {
+	h.now = h.now.Add(d)
+	return h.now
+}
+
+func (h *harness) apply(ev Event) []Effect {
+	h.t.Helper()
+	fx := h.m.Apply(ev)
+	h.buf = append(h.buf, fx...)
+	return fx
+}
+
+func (h *harness) take() []Effect {
+	out := h.buf
+	h.buf = nil
+	return out
+}
+
+func (h *harness) tick(d time.Duration) []Effect {
+	return h.apply(EvTick{Now: h.at(d)})
+}
+
+func effectsOfType[T any](fx []Effect) []T {
+	var out []T
+	for _, e := range fx {
+		if v, ok := e.(T); ok {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func firstOpen(fx []Effect, slot domain.SlotID) *EffectOpenSession {
+	for _, e := range effectsOfType[EffectOpenSession](fx) {
+		if e.Slot == slot {
+			return &e
+		}
+	}
+	return nil
+}
+
+func firstVerify(fx []Effect, slot domain.SlotID) *EffectVerifySession {
+	for _, e := range effectsOfType[EffectVerifySession](fx) {
+		if e.Slot == slot {
+			return &e
+		}
+	}
+	return nil
+}
+
+func firstVerifyV(fx []Effect, slot domain.SlotID) *EffectVerifyVless {
+	for _, e := range effectsOfType[EffectVerifyVless](fx) {
+		if e.Slot == slot {
+			return &e
+		}
+	}
+	return nil
+}
+
+func firstPlan(fx []Effect) *EffectPlanCandidates {
+	list := effectsOfType[EffectPlanCandidates](fx)
+	if len(list) == 0 {
+		return nil
+	}
+	return &list[0]
+}
+
+func firstProbe(fx []Effect) *EffectProbeCandidate {
+	list := effectsOfType[EffectProbeCandidate](fx)
+	if len(list) == 0 {
+		return nil
+	}
+	return &list[0]
+}
+
+func firstSelect(fx []Effect) *EffectSelectSlot {
+	list := effectsOfType[EffectSelectSlot](fx)
+	if len(list) == 0 {
+		return nil
+	}
+	return &list[0]
+}
+
+// driveBootstrap runs a cold-start bootstrap search with three verified
+// candidates at given latencies and returns effects after the third success.
+func (h *harness) driveBootstrap(endpoints []string, latencies []int) []Effect {
+	h.t.Helper()
+	fx := h.take()
+	plan := firstPlan(fx)
+	if plan == nil {
+		fx = h.apply(EvTick{Now: h.at(time.Second)})
+		plan = firstPlan(fx)
+	}
+	if plan == nil {
+		h.t.Fatalf("expected bootstrap plan request, got %#v", fx)
+	}
+	if plan.Mode != domain.SearchBootstrap {
+		h.t.Fatalf("expected bootstrap mode, got %s", plan.Mode)
+	}
+	fx = h.apply(EvCandidatesPlanned{SearchID: plan.SearchID, Endpoints: endpoints})
+	for i, ep := range endpoints {
+		probe := firstProbe(fx)
+		if probe == nil {
+			h.t.Fatalf("expected probe effect for %s (i=%d), got %#v", ep, i, fx)
+		}
+		if probe.Endpoint != ep {
+			h.t.Fatalf("probe order mismatch: got %s want %s", probe.Endpoint, ep)
+		}
+		fx = h.apply(EvCandidateVerified{OpID: probe.OpID, SearchID: probe.SearchID, Endpoint: ep, LatencyMS: latencies[i], At: h.at(time.Second)})
+	}
+	return fx
+}
+
+func (h *harness) openAndWarpReady(slot domain.SlotID) []Effect {
+	h.t.Helper()
+	op, ok := h.m.openOps[slot]
+	if !ok {
+		fx := h.apply(EvTick{Now: h.at(time.Second)})
+		open := firstOpen(fx, slot)
+		if open == nil {
+			h.t.Fatalf("expected open for slot %s, got %#v", slot, fx)
+		}
+		op = open.OpID
+	}
+	gen := h.slot(slot).Generation
+	fx := h.apply(EvSlotOpened{At: h.at(time.Second), OpID: op, Slot: slot, Gen: gen})
+	verify := firstVerify(fx, slot)
+	if verify == nil {
+		h.t.Fatalf("expected W verify for slot %s, got %#v", slot, fx)
+	}
+	fx = h.apply(EvWarpObserved{At: h.at(time.Second), OpID: verify.OpID, Slot: slot, Gen: verify.Gen, OK: true, LatencyMS: 120, HTTPStatus: 204, Reason: "ok", TargetID: "probe"})
+	return fx
+}
+
+func (h *harness) vOK(slot domain.SlotID, fx []Effect) []Effect {
+	h.t.Helper()
+	v := firstVerifyV(fx, slot)
+	if v == nil {
+		h.t.Fatalf("expected V verify for slot %s, got %#v", slot, fx)
+	}
+	return h.apply(EvVlessObserved{At: h.at(time.Second), OpID: v.OpID, Slot: slot, Gen: v.Gen, LinkID: v.LinkID, OK: true, LatencyMS: 150, Reason: "ok"})
+}
+
+func (h *harness) slot(s domain.SlotID) *domain.Slot { return h.m.slots[s] }
+
+// --- S1 / bootstrap ---
+
+func TestBootstrapStopsAtThreeAndRanksByLatency(t *testing.T) {
+	h := newHarness(t, false, false)
+	fx := h.driveBootstrap([]string{"ep1:2408", "ep2:2408", "ep3:2408"}, []int{120, 80, 100})
+	if h.m.Search() != nil {
+		t.Fatalf("bootstrap must stop immediately at three verified candidates")
+	}
+	if len(effectsOfType[EffectProbeCandidate](fx)) != 0 {
+		t.Fatalf("no further probes after three verified")
+	}
+	openA := firstOpen(fx, domain.SlotA)
+	openB := firstOpen(fx, domain.SlotB)
+	if openA == nil || openB == nil {
+		t.Fatalf("both slots must open after bootstrap, effects=%#v", fx)
+	}
+	if openA.Endpoint != "ep2:2408" {
+		t.Fatalf("best latency candidate must go to primary slot first, got %s", openA.Endpoint)
+	}
+	if openB.Endpoint != "ep3:2408" {
+		t.Fatalf("second candidate must go to reserve slot, got %s", openB.Endpoint)
+	}
+	h.openAndWarpReady(domain.SlotA)
+	h.openAndWarpReady(domain.SlotB)
+	if h.slot(domain.SlotA).State != domain.StateWarpReady || h.slot(domain.SlotB).State != domain.StateWarpReady {
+		t.Fatalf("without VLESS slots must stay WarpReady, got A=%s B=%s", h.slot(domain.SlotA).State, h.slot(domain.SlotB).State)
+	}
+	// Third candidate remains as a verified lead in the pool.
+	if len(h.m.pool) != 1 || h.m.pool[0].Endpoint != "ep1:2408" {
+		t.Fatalf("third candidate must remain in pool, pool=%#v", h.m.pool)
+	}
+}
+
+func TestHandshakeOnlyNotAccepted(t *testing.T) {
+	h := newHarness(t, false, false)
+	fx := h.take()
+	if firstPlan(fx) == nil {
+		fx = h.apply(EvTick{Now: h.at(time.Second)})
+	}
+	plan := firstPlan(fx)
+	fx = h.apply(EvCandidatesPlanned{SearchID: plan.SearchID, Endpoints: []string{"ep1:2408", "ep2:2408"}})
+	probe := firstProbe(fx)
+	fx = h.apply(EvCandidateFailed{OpID: probe.OpID, SearchID: probe.SearchID, Endpoint: probe.Endpoint, Reason: "timeout", At: h.at(time.Second)})
+	if len(h.m.pool) != 0 {
+		t.Fatalf("failed candidate must not enter pool")
+	}
+	if probe = firstProbe(fx); probe == nil || probe.Endpoint != "ep2:2408" {
+		t.Fatalf("search must continue with next candidate, got %#v", fx)
+	}
+}
+
+// --- service channel / V gate ---
+
+func TestVGateStandbyPromoteActive(t *testing.T) {
+	h := newHarness(t, true, true)
+	fx := h.driveBootstrap([]string{"ep1:2408", "ep2:2408", "ep3:2408"}, []int{100, 80, 120})
+	openA := firstOpen(fx, domain.SlotA)
+	fx = h.apply(EvSlotOpened{At: h.at(time.Second), OpID: openA.OpID, Slot: domain.SlotA, Gen: openA.Gen})
+	w := firstVerify(fx, domain.SlotA)
+	fx = h.apply(EvWarpObserved{At: h.at(time.Second), OpID: w.OpID, Slot: domain.SlotA, Gen: w.Gen, OK: true, LatencyMS: 80, HTTPStatus: 204, Reason: "ok", TargetID: "probe"})
+	if h.slot(domain.SlotA).State != domain.StateVerifyingV {
+		t.Fatalf("W=OK with VLESS and ready core must enter VerifyingV, got %s", h.slot(domain.SlotA).State)
+	}
+	fx = h.vOK(domain.SlotA, fx)
+	if h.slot(domain.SlotA).State != domain.StateActivating {
+		t.Fatalf("after V=OK Standby must auto-promote to Activating, got %s", h.slot(domain.SlotA).State)
+	}
+	sel := firstSelect(fx)
+	if sel == nil || sel.Slot != domain.SlotA {
+		t.Fatalf("expected selector command for slot A, got %#v", fx)
+	}
+	fx = h.apply(EvSelectorApplied{At: h.at(time.Second), OpID: sel.OpID, Slot: domain.SlotA, Gen: sel.Gen})
+	if h.slot(domain.SlotA).State != domain.StateActive || h.slot(domain.SlotA).Role != domain.RolePrimary {
+		t.Fatalf("expected Active primary after SelectorApplied, got %s/%s", h.slot(domain.SlotA).State, h.slot(domain.SlotA).Role)
+	}
+	// Slot B opens, W OK, V OK -> Standby reserve.
+	fx = h.openAndWarpReady(domain.SlotB)
+	fx = h.vOK(domain.SlotB, fx)
+	if h.slot(domain.SlotB).State != domain.StateStandby || h.slot(domain.SlotB).Role != domain.RoleReserve {
+		t.Fatalf("slot B must be Standby reserve, got %s/%s", h.slot(domain.SlotB).State, h.slot(domain.SlotB).Role)
+	}
+	if _, ok := h.m.findStandbyHealthy(); ok == nil {
+		t.Fatalf("standby must be healthy")
+	}
+}
+
+func TestVUnknownWhenCoreNotReadyIsNotFailure(t *testing.T) {
+	h := newHarness(t, true, false)
+	fx := h.driveBootstrap([]string{"ep1:2408", "ep2:2408", "ep3:2408"}, []int{90, 100, 110})
+	openA := firstOpen(fx, domain.SlotA)
+	fx = h.apply(EvSlotOpened{At: h.at(time.Second), OpID: openA.OpID, Slot: domain.SlotA, Gen: openA.Gen})
+	w := firstVerify(fx, domain.SlotA)
+	fx = h.apply(EvWarpObserved{At: h.at(time.Second), OpID: w.OpID, Slot: domain.SlotA, Gen: w.Gen, OK: true, LatencyMS: 90, HTTPStatus: 204, Reason: "ok", TargetID: "probe"})
+	if h.slot(domain.SlotA).State != domain.StateWarpReady {
+		t.Fatalf("without ready core slot must stay WarpReady, got %s", h.slot(domain.SlotA).State)
+	}
+	if h.slot(domain.SlotA).V != domain.CheckUnknown || h.slot(domain.SlotA).VFails != 0 {
+		t.Fatalf("V must stay Unknown and not count failures")
+	}
+	if len(h.m.endpoints) != 0 {
+		t.Fatalf("no quarantine without V failure")
+	}
+	// Core becomes ready: WarpReady must enter V verification.
+	fx = h.apply(EvCoreReady{At: h.at(time.Second), Pid: 7})
+	if h.slot(domain.SlotA).State != domain.StateVerifyingV {
+		t.Fatalf("WarpReady must enter VerifyingV on CoreReady, got %s", h.slot(domain.SlotA).State)
+	}
+	if firstVerifyV(fx, domain.SlotA) == nil {
+		t.Fatalf("expected V verify after CoreReady")
+	}
+}
+
+// --- failure thresholds and promotion ---
+
+func TestSingleWFailureDoesNotClose(t *testing.T) {
+	h := newHarness(t, true, true)
+	fx := h.driveBootstrap([]string{"ep1:2408", "ep2:2408", "ep3:2408"}, []int{100, 100, 100})
+	// Bring A to Active and B to Standby.
+	fx = h.openAndWarpReady(domain.SlotA)
+	fx = h.vOK(domain.SlotA, fx)
+	sel := firstSelect(fx)
+	fx = h.apply(EvSelectorApplied{At: h.at(time.Second), OpID: sel.OpID, Slot: domain.SlotA, Gen: sel.Gen})
+	fx = h.openAndWarpReady(domain.SlotB)
+	fx = h.vOK(domain.SlotB, fx)
+	fx = h.tick(10 * time.Second)
+	w := firstVerify(fx, domain.SlotA)
+	if w == nil {
+		t.Fatalf("expected periodic W probe of Active, got %#v", fx)
+	}
+	// One failed probe below threshold 2.
+	fx = h.apply(EvWarpObserved{At: h.at(time.Second), OpID: w.OpID, Slot: domain.SlotA, Gen: w.Gen, OK: false, Reason: "timeout", TargetID: "probe"})
+	if h.slot(domain.SlotA).State != domain.StateActive {
+		t.Fatalf("single failure must not change Active, got %s", h.slot(domain.SlotA).State)
+	}
+	if len(h.m.endpoints) != 0 {
+		t.Fatalf("single failure must not quarantine")
+	}
+	if len(effectsOfType[EffectSelectSlot](fx)) != 0 {
+		t.Fatalf("single failure must not trigger selector switch")
+	}
+	// Success resets counter.
+	next := firstVerify(fx, domain.SlotA)
+	if next == nil {
+		// schedule on next tick
+		fx = h.tick(10 * time.Second)
+		next = firstVerify(fx, domain.SlotA)
+	}
+	fx = h.apply(EvWarpObserved{At: h.at(time.Second), OpID: next.OpID, Slot: domain.SlotA, Gen: next.Gen, OK: true, LatencyMS: 90, HTTPStatus: 204, Reason: "ok", TargetID: "probe"})
+	if h.slot(domain.SlotA).WFails != 0 {
+		t.Fatalf("success must reset W failures, got %d", h.slot(domain.SlotA).WFails)
+	}
+}
+
+func TestActiveWThresholdPromotesStandbyThenDrains(t *testing.T) {
+	h := newHarness(t, true, true)
+	fx := h.driveBootstrap([]string{"ep1:2408", "ep2:2408", "ep3:2408"}, []int{100, 100, 100})
+	fx = h.openAndWarpReady(domain.SlotA)
+	fx = h.vOK(domain.SlotA, fx)
+	sel := firstSelect(fx)
+	fx = h.apply(EvSelectorApplied{At: h.at(time.Second), OpID: sel.OpID, Slot: domain.SlotA, Gen: sel.Gen})
+	fx = h.openAndWarpReady(domain.SlotB)
+	fx = h.vOK(domain.SlotB, fx)
+	if h.slot(domain.SlotB).State != domain.StateStandby {
+		t.Fatalf("precondition: B must be Standby, got %s", h.slot(domain.SlotB).State)
+	}
+	// Probe A and fail twice (threshold 2).
+	genA := h.slot(domain.SlotA).Generation
+	for i := 0; i < 2; i++ {
+		fx = h.tick(10 * time.Second)
+		w := firstVerify(fx, domain.SlotA)
+		if w == nil {
+			t.Fatalf("expected W probe A, got %#v", fx)
+		}
+		fx = h.apply(EvWarpObserved{At: h.at(time.Second), OpID: w.OpID, Slot: domain.SlotA, Gen: w.Gen, OK: false, Reason: "timeout", TargetID: "probe"})
+		if i == 0 && h.slot(domain.SlotA).State != domain.StateActive {
+			t.Fatalf("after first failure A must stay Active")
+		}
+	}
+	if h.slot(domain.SlotB).State != domain.StateActivating {
+		t.Fatalf("threshold failure must promote healthy Standby to Activating, got %s", h.slot(domain.SlotB).State)
+	}
+	sel = firstSelect(fx)
+	if sel == nil || sel.Slot != domain.SlotB {
+		t.Fatalf("expected SelectSlot(B), got %#v", fx)
+	}
+	if h.slot(domain.SlotA).State != domain.StateActive {
+		t.Fatalf("old Active must remain until new selector is applied, got %s", h.slot(domain.SlotA).State)
+	}
+	if h.slot(domain.SlotA).Role == domain.RolePrimary && h.slot(domain.SlotB).Role == domain.RolePrimary {
+		// Both marked primary during handover is tolerated; only state matters.
+	}
+	fx = h.apply(EvSelectorApplied{At: h.at(time.Second), OpID: sel.OpID, Slot: domain.SlotB, Gen: sel.Gen})
+	if h.slot(domain.SlotB).State != domain.StateActive {
+		t.Fatalf("B must be Active after applied, got %s", h.slot(domain.SlotB).State)
+	}
+	if h.slot(domain.SlotA).State != domain.StateDraining {
+		t.Fatalf("old A must be Draining after selector applied, got %s", h.slot(domain.SlotA).State)
+	}
+	drain := effectsOfType[EffectDrain](fx)
+	if len(drain) == 0 || drain[0].Slot != domain.SlotA || drain[0].Mode != domain.DrainForced {
+		t.Fatalf("expected forced drain of A, got %#v", fx)
+	}
+	fx = h.apply(EvDrainCompleted{At: h.at(time.Second), Slot: domain.SlotA, Gen: genA, Mode: domain.DrainForced})
+	if h.slot(domain.SlotA).State != domain.StateClosing {
+		t.Fatalf("after drain A must be Closing, got %s", h.slot(domain.SlotA).State)
+	}
+	closeFx := effectsOfType[EffectCloseSession](fx)
+	if len(closeFx) == 0 || closeFx[0].Slot != domain.SlotA {
+		t.Fatalf("expected CloseSession(A), got %#v", fx)
+	}
+	fx = h.apply(EvSlotClosed{At: h.at(time.Second), OpID: closeFx[0].OpID, Slot: domain.SlotA, Gen: closeFx[0].Gen})
+	if h.slot(domain.SlotA).State != domain.StateEmpty {
+		// A verified lead from the pool may already be promoted into the
+		// freed slot; that is an immediate replacement, not a failure.
+		if h.slot(domain.SlotA).State != domain.StateOpening {
+			t.Fatalf("A must be Empty or Opening with pooled lead after closed, got %s", h.slot(domain.SlotA).State)
+		}
+		if firstOpen(fx, domain.SlotA) == nil {
+			t.Fatalf("Opening of A must come with an OpenSession effect, got %#v", fx)
+		}
+	}
+	// Drive the new reserve to Standby; with an empty pool a background search
+	// for a verified lead must start without touching the Active slot.
+	fx = h.openAndWarpReady(domain.SlotA)
+	fx = h.vOK(domain.SlotA, fx)
+	if h.slot(domain.SlotA).State != domain.StateStandby {
+		t.Fatalf("replacement reserve must reach Standby, got %s", h.slot(domain.SlotA).State)
+	}
+	plan := firstPlan(fx)
+	if plan == nil || plan.Mode != domain.SearchBackground {
+		t.Fatalf("expected background search to replenish empty pool, got %#v", fx)
+	}
+	if plan.Count != 10 {
+		t.Fatalf("background batch must be 10, got %d", plan.Count)
+	}
+}
+
+func TestActiveFailureWithoutReserveClearsSelectorAndSearchesEmergency(t *testing.T) {
+	h := newHarness(t, true, true)
+	fx := h.driveBootstrap([]string{"ep1:2408", "ep2:2408", "ep3:2408"}, []int{100, 100, 100})
+	fx = h.openAndWarpReady(domain.SlotA)
+	fx = h.vOK(domain.SlotA, fx)
+	sel := firstSelect(fx)
+	fx = h.apply(EvSelectorApplied{At: h.at(time.Second), OpID: sel.OpID, Slot: domain.SlotA, Gen: sel.Gen})
+	// Slot B has an in-flight open from bootstrap; fail it so no reserve exists.
+	// There is deliberately no pooled lead left to replace it immediately.
+	h.m.pool = nil
+	h.m.bootstrapOrder = nil
+	if opB, ok := h.m.openOps[domain.SlotB]; ok {
+		fxB := h.apply(EvSlotOpenFailed{At: h.at(time.Second), OpID: opB, Slot: domain.SlotB, Gen: h.slot(domain.SlotB).Generation, Reason: "no_reserve"})
+		for _, cf := range effectsOfType[EffectCloseSession](fxB) {
+			h.apply(EvSlotClosed{At: h.at(time.Second), OpID: cf.OpID, Slot: cf.Slot, Gen: cf.Gen})
+		}
+	}
+	genA := h.slot(domain.SlotA).Generation
+	for i := 0; i < 2; i++ {
+		fx = h.tick(10 * time.Second)
+		w := firstVerify(fx, domain.SlotA)
+		if w == nil {
+			t.Fatalf("expected W probe for A, fx=%#v", fx)
+		}
+		fx = h.apply(EvWarpObserved{At: h.at(time.Second), OpID: w.OpID, Slot: domain.SlotA, Gen: w.Gen, OK: false, Reason: "timeout", TargetID: "probe"})
+	}
+	sel = firstSelect(fx)
+	if sel == nil || sel.Slot != "" {
+		t.Fatalf("without reserve Active failure must clear selector, got %#v", fx)
+	}
+	fx = h.apply(EvSelectorApplied{At: h.at(time.Second), OpID: sel.OpID, Slot: ""})
+	if h.slot(domain.SlotA).State != domain.StateDraining {
+		t.Fatalf("A must be Draining after clear, got %s", h.slot(domain.SlotA).State)
+	}
+	drain := effectsOfType[EffectDrain](fx)
+	if len(drain) == 0 || drain[0].Mode != domain.DrainForced {
+		t.Fatalf("expected forced drain, got %#v", fx)
+	}
+	fx = h.apply(EvDrainCompleted{OpID: drain[0].OpID, Slot: domain.SlotA, Gen: genA, Mode: domain.DrainForced, At: h.at(time.Second)})
+	closeFx := effectsOfType[EffectCloseSession](fx)
+	fx = h.apply(EvSlotClosed{At: h.at(time.Second), OpID: closeFx[0].OpID, Slot: domain.SlotA, Gen: closeFx[0].Gen})
+	// Bootstrap had already found 3, emergency search must start immediately.
+	plan := firstPlan(fx)
+	if plan == nil || plan.Mode != domain.SearchEmergency {
+		t.Fatalf("expected emergency search immediately after A is Empty, got %#v; states A=%s B=%s search=%v boot=%v retry=%v err=%q", fx, h.slot(domain.SlotA).State, h.slot(domain.SlotB).State, h.m.Search(), h.m.bootstrapped, h.m.searchRetryAt, h.m.searchError)
+	}
+}
+
+func TestVFailThresholdDiscardsSlotEvenWhenWOK(t *testing.T) {
+	h := newHarness(t, true, true)
+	fx := h.driveBootstrap([]string{"ep1:2408", "ep2:2408", "ep3:2408"}, []int{100, 100, 100})
+	fx = h.openAndWarpReady(domain.SlotA)
+	// First V failure below threshold keeps VerifyingV.
+	v := firstVerifyV(fx, domain.SlotA)
+	fx = h.apply(EvVlessObserved{At: h.at(time.Second), OpID: v.OpID, Slot: domain.SlotA, Gen: v.Gen, LinkID: v.LinkID, OK: false, LatencyMS: 0, Reason: "timeout"})
+	if h.slot(domain.SlotA).State != domain.StateVerifyingV {
+		t.Fatalf("below V threshold slot must stay VerifyingV, got %s", h.slot(domain.SlotA).State)
+	}
+	// Second V failure reaches threshold 2.
+	v = firstVerifyV(fx, domain.SlotA)
+	if v == nil {
+		fx = h.tick(10 * time.Second)
+		v = firstVerifyV(fx, domain.SlotA)
+	}
+	fx = h.apply(EvVlessObserved{At: h.at(time.Second), OpID: v.OpID, Slot: domain.SlotA, Gen: v.Gen, LinkID: v.LinkID, OK: false, Reason: "timeout"})
+	if h.slot(domain.SlotA).W != domain.CheckOK {
+		t.Fatalf("W must remain OK in this scenario")
+	}
+	if h.slot(domain.SlotA).State != domain.StateClosing {
+		t.Fatalf("V threshold must send slot to Closing despite W=OK, got %s", h.slot(domain.SlotA).State)
+	}
+	rec := h.m.endpoints["ep2:2408"]
+	_ = rec
+	found := false
+	for _, r := range h.m.endpoints {
+		if r.Reason == reasonVlessUnreachable && r.VFails > 0 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("V failure must quarantine endpoint with reason vless_unreachable")
+	}
+}
+
+func TestEmergencyIgnoresQuarantineInPlanRequest(t *testing.T) {
+	h := newHarness(t, false, false)
+	// Seed quarantine via a failed probe in a bootstrap round, then force emergency.
+	h.m.endpoints["bad:2408"] = &domain.EndpointRecord{WFails: 3, QuarantinedUntil: h.now.Add(time.Hour), Reason: "w_timeout"}
+	h.m.bootstrapped = true
+	h.m.search = nil
+	h.take()
+	fx := h.apply(EvTick{Now: h.at(time.Second)})
+	plan := firstPlan(fx)
+	if plan == nil || plan.Mode != domain.SearchEmergency {
+		t.Fatalf("expected emergency plan, got %#v", fx)
+	}
+	if _, ok := plan.Quarantined["bad:2408"]; !ok {
+		t.Fatalf("plan request must carry quarantine data so planner can ignore it only in emergency")
+	}
+}
+
+func TestRestartResetsSessionsAndMarksPoolStale(t *testing.T) {
+	old := newHarness(t, true, true)
+	fx := old.driveBootstrap([]string{"ep1:2408", "ep2:2408", "ep3:2408"}, []int{100, 90, 110})
+	_ = fx
+	old.m.pool = append(old.m.pool, domain.Candidate{Endpoint: "ep9:2408", WLatencyMS: 50, VerifiedAt: old.now, State: domain.CandidateVerified})
+	p := old.m.Persisted()
+	m2 := NewMachine(testParams(), Seed{Epoch: p.Epoch + 1, Running: true, Autostart: false, Slots: p.Slots, Pool: p.Pool, Endpoints: p.Endpoints, Vless: p.Vless}, old.m.ProfileBundle(), old.now)
+	for _, s := range domain.Slots() {
+		if m2.slots[s].State != domain.StateEmpty {
+			t.Fatalf("slot %s must start Empty after restart, got %s", s, m2.slots[s].State)
+		}
+		if m2.slots[s].Endpoint != "" {
+			t.Fatalf("slot %s must not retain endpoint after restart", s)
+		}
+	}
+	for _, c := range m2.pool {
+		if c.State != domain.CandidateStale {
+			t.Fatalf("pool entry %s must be Stale after restart, got %s", c.Endpoint, c.State)
+		}
+	}
+	if !m2.running {
+		t.Fatalf("running flag must persist in seed")
+	}
+	if m2.bootstrapped {
+		t.Fatalf("machine must need a fresh bootstrap after restart")
+	}
+}
+
+func TestTTLOnlyLowersPriorityNeverDeletes(t *testing.T) {
+	h := newHarness(t, false, false)
+	h.m.pool = []domain.Candidate{{Endpoint: "ep1:2408", WLatencyMS: 100, VerifiedAt: h.now.Add(-time.Hour), State: domain.CandidateVerified}}
+	h.apply(EvTick{Now: h.at(time.Second)})
+	if len(h.m.pool) != 1 {
+		t.Fatalf("TTL must not delete pool candidates")
+	}
+	if h.m.pool[0].State != domain.CandidateStale {
+		t.Fatalf("expired candidate must become Stale, got %s", h.m.pool[0].State)
+	}
+}
+
+func TestQuarantineGrowsAndBounded(t *testing.T) {
+	h := newHarness(t, false, false)
+	h.m.recordFailure("ep:2408", "timeout", "w")
+	first := h.m.endpoints["ep:2408"].QuarantinedUntil.Sub(h.now)
+	if first != 30*time.Second {
+		t.Fatalf("first quarantine must equal base, got %v", first)
+	}
+	h.m.recordFailure("ep:2408", "timeout", "w")
+	second := h.m.endpoints["ep:2408"].QuarantinedUntil.Sub(h.now)
+	if second != 60*time.Second {
+		t.Fatalf("second quarantine must double, got %v", second)
+	}
+	for i := 0; i < 20; i++ {
+		h.m.recordFailure("ep:2408", "timeout", "w")
+	}
+	max := h.m.endpoints["ep:2408"].QuarantinedUntil.Sub(h.now)
+	if max != 3600*time.Second {
+		t.Fatalf("quarantine must cap at max, got %v", max)
+	}
+}
+
+func setupActiveAndStandby(t *testing.T) *harness {
+	t.Helper()
+	h := newHarness(t, true, true)
+	fx := h.driveBootstrap([]string{"ep1:2408", "ep2:2408", "ep3:2408"}, []int{100, 100, 100})
+	fx = h.openAndWarpReady(domain.SlotA)
+	fx = h.vOK(domain.SlotA, fx)
+	sel := firstSelect(fx)
+	fx = h.apply(EvSelectorApplied{At: h.at(time.Second), OpID: sel.OpID, Slot: domain.SlotA, Gen: sel.Gen})
+	fx = h.openAndWarpReady(domain.SlotB)
+	fx = h.vOK(domain.SlotB, fx)
+	if h.slot(domain.SlotA).State != domain.StateActive || h.slot(domain.SlotB).State != domain.StateStandby {
+		t.Fatalf("setup failed: A=%s B=%s", h.slot(domain.SlotA).State, h.slot(domain.SlotB).State)
+	}
+	return h
+}
+
+func TestManualSwitchRejectedKeepsTrafficOnActive(t *testing.T) {
+	h := setupActiveAndStandby(t)
+	fx := h.apply(EvCmdSwitchToReserve{At: h.at(time.Second)})
+	sel := firstSelect(fx)
+	if sel == nil || sel.Slot != domain.SlotB {
+		t.Fatalf("manual switch must select reserve, got %#v", fx)
+	}
+	if h.slot(domain.SlotB).State != domain.StateActivating {
+		t.Fatalf("reserve must be Activating while selector command is in flight, got %s", h.slot(domain.SlotB).State)
+	}
+	if h.slot(domain.SlotA).State != domain.StateActive {
+		t.Fatalf("old Active must stay Active before SelectorApplied, got %s", h.slot(domain.SlotA).State)
+	}
+	fx = h.apply(EvSelectorRejected{At: h.at(time.Second), OpID: sel.OpID, Slot: domain.SlotB, Gen: sel.Gen, Reason: "api_error"})
+	if h.slot(domain.SlotB).State != domain.StateStandby || h.slot(domain.SlotB).Role != domain.RoleReserve {
+		t.Fatalf("rejected selector must return reserve to Standby, got %s/%s", h.slot(domain.SlotB).State, h.slot(domain.SlotB).Role)
+	}
+	if h.slot(domain.SlotA).State != domain.StateActive {
+		t.Fatalf("Active must stay Active after rejected switch, got %s", h.slot(domain.SlotA).State)
+	}
+	if len(effectsOfType[EffectDrain](fx)) != 0 {
+		t.Fatalf("rejected switch must not drain anything")
+	}
+}
+
+func TestRotationRollsBackToPreviousProfileOnFailure(t *testing.T) {
+	h := setupActiveAndStandby(t)
+	epB := h.slot(domain.SlotB).Endpoint
+	oldGen := h.slot(domain.SlotB).ProfileGeneration
+	fx := h.apply(EvCmdRefreshProfiles{At: h.at(time.Second)})
+	var opB uint64
+	for _, p := range effectsOfType[EffectProvisionProfile](fx) {
+		if p.Role == domain.ProfileSlotB {
+			opB = p.OpID
+		}
+	}
+	if opB == 0 {
+		t.Fatalf("refresh must request a new profile for slot-b, got %#v", fx)
+	}
+	newProf := testProfile(domain.ProfileSlotB, 2)
+	fx = h.apply(EvProvisionResult{OpID: opB, Role: domain.ProfileSlotB, OK: true, Profile: &newProf, StrategyID: "test", At: h.at(time.Second)})
+	if h.m.PendingProfile(domain.ProfileSlotB) == nil || h.m.PendingProfile(domain.ProfileSlotB).Generation != 2 {
+		t.Fatalf("new profile must be pending until proven")
+	}
+	if h.m.Profile(domain.ProfileSlotB).Generation != 1 {
+		t.Fatalf("current valid profile must remain generation 1 while rotation runs")
+	}
+	// Standby B is closed gracefully for rotation (no quarantine).
+	closeFx := effectsOfType[EffectCloseSession](fx)
+	var closeB *EffectCloseSession
+	for i := range closeFx {
+		if closeFx[i].Slot == domain.SlotB {
+			closeB = &closeFx[i]
+		}
+	}
+	if closeB == nil {
+		t.Fatalf("rotation of Standby must close it for recreation, got %#v", fx)
+	}
+	if h.m.endpoints[epB] != nil {
+		t.Fatalf("planned rotation must not quarantine endpoint")
+	}
+	fx = h.apply(EvSlotClosed{At: h.at(time.Second), OpID: closeB.OpID, Slot: domain.SlotB, Gen: closeB.Gen})
+	openB := firstOpen(fx, domain.SlotB)
+	if openB == nil {
+		t.Fatalf("freed slot must reopen with pending profile, got %#v", fx)
+	}
+	if openB.Profile.Generation != 2 || openB.Endpoint != epB {
+		t.Fatalf("rotation must open same endpoint with new profile generation, got gen=%d ep=%s", openB.Profile.Generation, openB.Endpoint)
+	}
+	fx = h.apply(EvSlotOpened{At: h.at(time.Second), OpID: openB.OpID, Slot: domain.SlotB, Gen: openB.Gen})
+	w := firstVerify(fx, domain.SlotB)
+	// New profile fails W verification.
+	fx = h.apply(EvWarpObserved{At: h.at(time.Second), OpID: w.OpID, Slot: domain.SlotB, Gen: w.Gen, OK: false, Reason: "timeout", TargetID: "probe"})
+	if h.m.PendingProfile(domain.ProfileSlotB) != nil {
+		t.Fatalf("failed new profile must be discarded")
+	}
+	if h.m.Profile(domain.ProfileSlotB) == nil || h.m.Profile(domain.ProfileSlotB).Generation != 1 {
+		t.Fatalf("rollback must keep previous valid profile generation 1")
+	}
+	if h.m.endpoints[epB] != nil {
+		t.Fatalf("failure of a candidate profile must not quarantine the endpoint")
+	}
+	if h.slot(domain.SlotB).State != domain.StateClosing {
+		t.Fatalf("failed rotation session must close, got %s", h.slot(domain.SlotB).State)
+	}
+	closeFx = effectsOfType[EffectCloseSession](fx)
+	if len(closeFx) == 0 {
+		t.Fatalf("expected CloseSession on rollback")
+	}
+	fx = h.apply(EvSlotClosed{At: h.at(time.Second), OpID: closeFx[0].OpID, Slot: domain.SlotB, Gen: closeFx[0].Gen})
+	openB = firstOpen(fx, domain.SlotB)
+	if openB == nil {
+		t.Fatalf("after rollback slot must reopen with previous profile, got %#v", fx)
+	}
+	if openB.Profile.Generation != 1 || openB.Endpoint != epB {
+		t.Fatalf("rollback must reopen old profile gen=%d oldGen=%d endpoint=%s want %s", openB.Profile.Generation, oldGen, openB.Endpoint, epB)
+	}
+}
