@@ -10,7 +10,8 @@ VERSION="1.4"
 RELEASE_URL="${WARP_TRANSPORT_RELEASE_URL:-${REPO}/releases/download/v${VERSION}}"
 MEOW_REPO="${WARP_TRANSPORT_MEOW_REPO:-mrFrok/meow-openwrt}"
 MEOW_TAG="${WARP_TRANSPORT_MEOW_TAG:-owrt-v0.33.3-3}"
-AWG_REPOS="${WARP_TRANSPORT_AWG_REPOS:-2Grey/awg-openwrt Slava-Shchipunov/awg-openwrt}"
+AWG_REPOS="${WARP_TRANSPORT_AWG_REPOS:-}"
+AWG_TOOLS_MIN="${WARP_TRANSPORT_AWG_TOOLS_MIN:-}"
 MODE="${1:-install}"
 STATE="/etc/warp-transport-installer"
 TMP=""
@@ -81,6 +82,69 @@ fetch() {
 }
 sha_of() { sha256sum "$1" 2>/dev/null | awk '{print $1}'; }
 
+ver_ge() {
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    na=split(a,x,"."); nb=split(b,y,".");
+    for (i=1; i<=3; i++) {
+      if ((x[i]+0) > (y[i]+0)) exit 0;
+      if ((x[i]+0) < (y[i]+0)) exit 1;
+    }
+    exit 0;
+  }'
+}
+
+awg_tools_version_ok() {
+  _v="${1%%-*}"
+  [ -n "${AWG_TOOLS_MIN:-}" ] && ver_ge "$_v" "$AWG_TOOLS_MIN"
+}
+
+awg_kmod_version_ok() {
+  _v="${1%%-*}"
+  case "$_v" in
+    *.*.*.*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+awg_version_ok() {
+  case "$1" in
+    amneziawg-tools) awg_tools_version_ok "$2" ;;
+    kmod-amneziawg) awg_kmod_version_ok "$2" ;;
+    *) return 1 ;;
+  esac
+}
+
+pkg_field() {
+  _file="$1"; _field="$2"
+  case "$_file" in
+    *.ipk)
+      _d="$(mktemp -d "$TMP/pkgmeta.XXXXXX")" || return 1
+      _out=""
+      if tar -xzf "$_file" -C "$_d" ./control.tar.gz 2>/dev/null || tar -xzf "$_file" -C "$_d" control.tar.gz 2>/dev/null; then
+        if [ -f "$_d/control.tar.gz" ]; then
+          if tar -xzf "$_d/control.tar.gz" -C "$_d" ./control 2>/dev/null || tar -xzf "$_d/control.tar.gz" -C "$_d" control 2>/dev/null; then
+            if [ -f "$_d/control" ]; then
+              _out="$(awk -v k="$_field" 'index($0,k":")==1 {v=substr($0,length(k)+3); print v; exit}' "$_d/control")"
+            fi
+          fi
+        fi
+      fi
+      rm -rf "$_d"
+      printf '%s\n' "$_out"
+      ;;
+    *.apk)
+      if command -v apk >/dev/null 2>&1; then
+        apk adbdump "$_file" 2>/dev/null | awk -v k="$_field" '
+          { line=$0; sub(/^[ \t]+/,"",line); name=line; sub(/:.*/,"",name); if (name==k || tolower(name)==tolower(k)) { sub(/^[^:]*:[ \t]*/,"",line); print line; exit } }'
+      fi
+      ;;
+  esac
+}
+
+manifest_value() {
+  awk -F'|' -v k="$2" '$1==k {print $2; exit}' "$1"
+}
+
 ensure_base_tools() {
   step "Базовые инструменты и preflight"
   for _t in awk sed grep tr cut sort head tail sha256sum tar gzip mktemp date df ps; do
@@ -99,7 +163,11 @@ ensure_base_tools() {
 
 init_sideload() {
   SIDELOAD_DIRS=""
-  for _d in "${WARP_TRANSPORT_SIDELOAD_DIR:-}" "$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)" "$PWD" "$PWD/packages"; do
+  if [ -n "${WARP_TRANSPORT_SIDELOAD_DIR:-}" ]; then
+    [ -d "$WARP_TRANSPORT_SIDELOAD_DIR" ] && SIDELOAD_DIRS="$WARP_TRANSPORT_SIDELOAD_DIR"
+    return 0
+  fi
+  for _d in "$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)" "$PWD" "$PWD/packages"; do
     [ -n "$_d" ] && [ -d "$_d" ] || continue
     case "|$SIDELOAD_DIRS|" in *"|$_d|"*) ;; *) SIDELOAD_DIRS="${SIDELOAD_DIRS:+$SIDELOAD_DIRS|}$_d" ;; esac
   done
@@ -150,25 +218,46 @@ preflight_check() {
     if fetch "${WARP_TRANSPORT_PREFLIGHT_URL:-${RELEASE_URL}/preflight.conf}" "$_manifest"; then ok_msg "preflight.conf получен из релиза"; else fail_msg "preflight.conf не получен"; die "не удалось получить preflight.conf"; fi
   fi
   _failed=0
+  : > "$TMP/minver.conf"
+  : > "$TMP/sources.conf"
   while IFS='|' read -r _type _name _targets _timeout _attempts _rest || [ -n "${_type:-}" ]; do
     case "$_type" in ''|\#*) continue ;; esac
-    if [ "$_type" != https ]; then fail_msg "preflight: $_name — неизвестный тип $_type"; _failed=1; continue; fi
-    [ -n "${_timeout:-}" ] || _timeout=10
-    [ -n "${_attempts:-}" ] || _attempts=1
-    _ok=0
-    for _target in $_targets; do
-      _try=1
-      while [ "$_try" -le "$_attempts" ]; do
-        _code="$(curl -sS --http1.1 --noproxy '*' --connect-timeout "$_timeout" --max-time "$_timeout" -o /dev/null -w '%{http_code}' "$_target" 2>/dev/null || true)"
-        case "$_code" in ''|000) ;; *) _ok=1; break ;; esac
-        _try=$((_try + 1))
-      done
-      [ "$_ok" = 1 ] && { ok_msg "preflight: $_name — $_target доступен (HTTP $_code)"; break; }
-      fail_msg "preflight: $_name — $_target недоступен"
-    done
-    [ "$_ok" = 1 ] || { fail_msg "preflight: $_name — все адреса недоступны"; _failed=1; }
+    case "$_type" in
+      https)
+        [ -n "${_timeout:-}" ] || _timeout=10
+        [ -n "${_attempts:-}" ] || _attempts=1
+        _ok=0
+        for _target in $_targets; do
+          _try=1
+          while [ "$_try" -le "$_attempts" ]; do
+            _code="$(curl -sS --http1.1 --noproxy '*' --connect-timeout "$_timeout" --max-time "$_timeout" -o /dev/null -w '%{http_code}' "$_target" 2>/dev/null || true)"
+            case "$_code" in ''|000) ;; *) _ok=1; break ;; esac
+            _try=$((_try + 1))
+          done
+          [ "$_ok" = 1 ] && { ok_msg "preflight: $_name — $_target доступен (HTTP $_code)"; break; }
+          fail_msg "preflight: $_name — $_target недоступен"
+        done
+        [ "$_ok" = 1 ] || { fail_msg "preflight: $_name — все адреса недоступны"; _failed=1; }
+        ;;
+      minver)
+        printf '%s|%s\n' "$_name" "$_targets" >> "$TMP/minver.conf"
+        ok_msg "preflight: $_name — минимальная версия $_targets"
+        ;;
+      source)
+        printf '%s|%s\n' "$_name" "$_targets" >> "$TMP/sources.conf"
+        ok_msg "preflight: источник $_name = $_targets"
+        ;;
+      *)
+        fail_msg "preflight: $_name — неизвестный тип $_type"
+        _failed=1
+        ;;
+    esac
   done < "$_manifest"
   [ "$_failed" = 0 ] || die "не все внешние зависимости доступны; установка остановлена"
+  [ -n "$AWG_TOOLS_MIN" ] || AWG_TOOLS_MIN="$(manifest_value "$TMP/minver.conf" amneziawg-tools)"
+  [ -n "$AWG_TOOLS_MIN" ] || die "в preflight.conf нет minver|amneziawg-tools (минимальная версия с поддержкой I1)"
+  [ -n "$AWG_REPOS" ] || AWG_REPOS="$(manifest_value "$TMP/sources.conf" awg_repos)"
+  [ -n "$AWG_REPOS" ] || die "в preflight.conf нет source|awg_repos"
 }
 
 record_pkg() { mkdir -p "$STATE"; touch "$STATE/packages"; grep -qx "$1" "$STATE/packages" || echo "$1" >> "$STATE/packages"; }
@@ -176,51 +265,104 @@ pkg_preinstalled() { [ -f "$1" ]; }
 
 ensure_awg() {
   step "Зависимости AmneziaWG"
-  if pkg_installed kmod-amneziawg && pkg_installed amneziawg-tools; then
-    skip_msg "kmod-amneziawg и amneziawg-tools уже установлены — не трогаем"
-    return 0
-  fi
   _need=""
-  for _p in kmod-amneziawg amneziawg-tools; do pkg_installed "$_p" || _need="$_need $_p"; done
-  _sums_asset="sha256sums_v${REL}_${ARCH}_${TGT}.txt"
-  _installed=""
-  for _repo in $AWG_REPOS; do
-    if [ -z "$_need" ]; then break; fi
-    _sums=""
-    if _sf="$(sideload_find "sha256sums_v${REL}_${ARCH}_${TGT}.txt")"; then
-      _sums="$_sf"; cp -f "$_sf" "$TMP/awg-sums.txt"; _sums="$TMP/awg-sums.txt"; ok_msg "sha256sums из локальной подложки"
-    else
-      _sums="$TMP/awg-sums.txt"
-      if fetch "${GH_URL}/${_repo}/releases/download/v${REL}/${_sums_asset}" "$_sums"; then ok_msg "sha256sums релиза ${_repo} получен"; else rm -f "$_sums"; _sums=""; skip_msg "в релизе ${_repo} нет ${_sums_asset}"; fi
+  for _p in kmod-amneziawg amneziawg-tools; do
+    _iv=""
+    if pkg_installed "$_p"; then
+      if [ "$PM" = opkg ]; then
+        _iv="$(opkg list-installed 2>/dev/null | awk -v n="$_p" '$1==n {print $3; exit}')"
+      else
+        _iv="$(apk info -e -v "$_p" 2>/dev/null | head -n1 | sed -n "s/^${_p}-//p")"
+      fi
     fi
-    _files=""; _ok=1
+    if [ -n "$_iv" ] && awg_version_ok "$_p" "$_iv"; then
+      ok_msg "$_p уже установлен: $_iv (совместим)"
+    else
+      [ -n "$_iv" ] && skip_msg "$_p $_iv не подходит (нужен kmod с поддержкой I1 и tools >= $AWG_TOOLS_MIN) — заменяем"
+      _need="$_need $_p"
+    fi
+  done
+  [ -n "$_need" ] || return 0
+  _sums_asset="sha256sums_v${REL}_${ARCH}_${TGT}.txt"
+  _files=""
+  _found=""
+
+  # Try a complete local pair first; validate metadata versions and optional SHA256SUMS.
+  _local_ok=1
+  for _p in kmod-amneziawg amneziawg-tools; do
+    _f="$(sideload_find "${_p}*.${EXT}")" || _f=""
+    if [ -z "$_f" ]; then _local_ok=0; break; fi
+    _ver="$(pkg_field "$_f" Version)"
+    _pkg="$(pkg_field "$_f" Package)"
+    [ -n "$_pkg" ] || _pkg="$(pkg_field "$_f" name)"
+    if [ "$_pkg" != "$_p" ] || [ -z "$_ver" ] || ! awg_version_ok "$_p" "$_ver"; then
+      skip_msg "локальный $_f не подходит (package=$_pkg version=${_ver:-?})"
+      _local_ok=0; break
+    fi
+    _lfdir="$(dirname "$_f")"; _lfbase="$(basename "$_f")"
+    if [ -f "$_lfdir/SHA256SUMS" ]; then
+      if verify_with_sums "$_f" "$_lfdir/SHA256SUMS" "$_lfbase"; then
+        ok_msg "SHA-256 $_lfbase подтверждена по локальному SHA256SUMS"
+      else
+        skip_msg "локальный $_lfbase не прошёл SHA-256 — пробуем релиз"
+        _local_ok=0; break
+      fi
+    fi
+    _files="$_files $_f"
+  done
+  if [ "$_local_ok" = 1 ] && [ -n "$_files" ]; then
+    _found="local sideload"
+    ok_msg "AmneziaWG выбран из локальной подложки"
+  else
+    _files=""
+  fi
+
+  # Otherwise resolve assets dynamically for the current OpenWrt REL/ARCH/TGT.
+  for _repo in $AWG_REPOS; do
+    [ -z "$_found" ] || break
+    _sums="$TMP/awg-sums-$(printf '%s' "$_repo" | tr '/' '_').txt"
+    rm -f "$_sums"
+    if ! fetch "${GH_URL}/${_repo}/releases/download/v${REL}/${_sums_asset}" "$_sums"; then
+      skip_msg "в релизе ${_repo} нет ${_sums_asset} — источник пропущен"
+      continue
+    fi
+    ok_msg "sha256sums релиза ${_repo} получен"
+    _repo_files=""; _ok=1
     for _p in $_need; do
       _asset="${_p}_v${REL}_${ARCH}_${TGT}.${EXT}"
-      _dest="$TMP/${_p}.${EXT}"
-      if _lf="$(sideload_find "$_asset")"; then cp -f "$_lf" "$_dest"; ok_msg "$_p взят из локальной подложки"; else
-        wait_msg "загрузка $_p из ${_repo}"
-        fetch "${GH_URL}/${_repo}/releases/download/v${REL}/$_asset" "$_dest" || { fail_msg "$_p не загружен из ${_repo}"; _ok=0; break; }
-        ok_msg "$_p загружен из ${_repo}"
+      _dest="$TMP/${_p}_${_repo##*/}.${EXT}"
+      rm -f "$_dest"
+      wait_msg "загрузка $_p из ${_repo}"
+      if ! fetch "${GH_URL}/${_repo}/releases/download/v${REL}/$_asset" "$_dest"; then
+        fail_msg "$_p не загружен из ${_repo}"; _ok=0; break
       fi
-      if [ -n "$_sums" ]; then
-        if verify_with_sums "$_dest" "$_sums" "$_asset"; then ok_msg "SHA-256 $_asset подтверждена"; else fail_msg "SHA-256 $_asset не совпадает с sha256sums"; _ok=0; break; fi
-      elif _lf_sum="$(sideload_find SHA256SUMS)"; then
-        if verify_with_sums "$_dest" "$_lf_sum" "$_asset"; then ok_msg "SHA-256 $_asset подтверждена по SHA256SUMS подложки"; else fail_msg "SHA-256 $_asset не подтверждена"; _ok=0; break; fi
-      else fail_msg "нет sha256sums для проверки $_asset"; _ok=0; break; fi
-      _files="$_files $_dest"
+      ok_msg "$_p загружен из ${_repo}"
+      if ! verify_with_sums "$_dest" "$_sums" "$_asset"; then
+        fail_msg "SHA-256 $_asset не совпадает с sha256sums релиза ${_repo}"; _ok=0; break
+      fi
+      ok_msg "SHA-256 $_asset подтверждена"
+      _ver="$(pkg_field "$_dest" Version)"
+      if [ -z "$_ver" ] || ! awg_version_ok "$_p" "$_ver"; then
+        fail_msg "$_p из ${_repo}: версия ${_ver:-не определена} не подходит (нужен kmod с поддержкой I1 и tools >= $AWG_TOOLS_MIN)"
+        _ok=0; break
+      fi
+      ok_msg "$_p из ${_repo}: версия $_ver"
+      _repo_files="$_repo_files $_dest"
     done
     if [ "$_ok" = 1 ]; then
-      for _p in $_need; do record_pkg "$_p"; done
-      AWG_FILES="$_files"; AWG_SOURCE="$_repo"; ok_msg "AmneziaWG выбран из ${_repo}"; break
+      _files="$_repo_files"; _found="$_repo"
+      ok_msg "AmneziaWG выбран из ${_repo}"
+      break
     fi
-    for _p in $_need; do rm -f "$TMP/${_p}.${EXT}"; done
+    rm -f $_repo_files
     fail_msg "источник ${_repo} не подошёл, пробуем следующий"
   done
-  [ -n "${AWG_FILES:-}" ] || die "нет совместимых kmod-amneziawg/amneziawg-tools для OpenWrt ${REL}/${ARCH}/${TGT}"
+  [ -n "$_found" ] || die "нет совместимых kmod-amneziawg/amneziawg-tools с поддержкой I1 для OpenWrt ${REL}/${ARCH}/${TGT} (источники: $AWG_REPOS)"
+  for _p in $_need; do record_pkg "$_p"; done
   # shellcheck disable=SC2086
-  pkg_add_file $AWG_FILES || die "не удалось установить AmneziaWG"
+  pkg_add_file $_files || die "не удалось установить AmneziaWG"
   pkg_installed kmod-amneziawg && pkg_installed amneziawg-tools || die "AmneziaWG не установился"
-  ok_msg "AmneziaWG установлен (${AWG_SOURCE})"
+  ok_msg "AmneziaWG установлен (${_found})"
 }
 
 ensure_ip_full() {
