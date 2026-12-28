@@ -146,13 +146,21 @@ func applyPayload(base settings.Settings, p SettingsPayload) settings.Settings {
 	base.ProvisionAttempts = p.ProvisionAttempts
 	base.WarpEndpointHost = p.WarpEndpointHost
 	base.WarpEndpointPorts = p.WarpEndpointPorts
+	oldHealth := base.ProbeHealthURL
 	base.ProbeHealthURL = p.ProbeHealthURL
 	base.ProbeSpeedURL = p.ProbeSpeedURL
 	if len(base.ProbeTargets) == 0 {
 		base.ProbeTargets = []string{p.ProbeHealthURL}
 	} else {
-		targets := append([]string(nil), base.ProbeTargets...)
-		if len(targets) == 0 || targets[0] != p.ProbeHealthURL {
+		// PROBE_HEALTH_URL is the primary target inside PROBE_TARGETS. Replace
+		// the previous primary instead of prepending another copy on every save.
+		targets := make([]string, 0, len(base.ProbeTargets)+1)
+		for _, t := range base.ProbeTargets {
+			if t != oldHealth && t != p.ProbeHealthURL {
+				targets = append(targets, t)
+			}
+		}
+		if p.ProbeHealthURL != "" {
 			targets = append([]string{p.ProbeHealthURL}, targets...)
 		}
 		base.ProbeTargets = targets

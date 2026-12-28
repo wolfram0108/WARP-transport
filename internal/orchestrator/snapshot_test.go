@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -145,5 +146,31 @@ func TestValidateSettingsRejectsBadValues(t *testing.T) {
 	bad.AmneziaH2 = bad.AmneziaH1
 	if err := validateSettings(bad); err == nil {
 		t.Fatalf("duplicate H headers must be rejected")
+	}
+}
+
+func TestApplyPayloadReplacesProbeHealthTargetWithoutDuplicates(t *testing.T) {
+	base := settings.Settings{
+		ProbeHealthURL: "http://old.example/204",
+		ProbeTargets:   []string{"http://old.example/204", "http://fallback1.example/204", "http://fallback2.example/204"},
+	}
+	p := payloadFromSettings(base)
+	// Saving without a health URL change must not duplicate the primary target.
+	same := applyPayload(base, p)
+	if len(same.ProbeTargets) != 3 || same.ProbeTargets[0] != "http://old.example/204" {
+		t.Fatalf("unchanged save changed probe targets: %v", same.ProbeTargets)
+	}
+	// Changing the primary replaces it and keeps the fallbacks.
+	p.ProbeHealthURL = "http://new.example/204"
+	changed := applyPayload(base, p)
+	want := []string{"http://new.example/204", "http://fallback1.example/204", "http://fallback2.example/204"}
+	if strings.Join(changed.ProbeTargets, "|") != strings.Join(want, "|") {
+		t.Fatalf("changed primary targets = %v, want %v", changed.ProbeTargets, want)
+	}
+	// Restoring the old primary removes the temporary one and adds no duplicates.
+	p.ProbeHealthURL = "http://old.example/204"
+	restored := applyPayload(changed, p)
+	if strings.Join(restored.ProbeTargets, "|") != strings.Join(base.ProbeTargets, "|") {
+		t.Fatalf("restored primary targets = %v, want %v", restored.ProbeTargets, base.ProbeTargets)
 	}
 }
