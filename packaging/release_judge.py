@@ -10,6 +10,11 @@ import subprocess
 import sys
 import tempfile
 
+try:
+    import yaml
+except ImportError:
+    yaml = None
+
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
 
@@ -67,8 +72,8 @@ def main():
         blockers.append("install.sh does not use the GitHub release URL")
     if "SHA256SUMS" not in install or "sha256sum" not in install:
         blockers.append("install.sh does not verify package checksums")
-    if 'while [ "$attempt" -le 3 ]' not in install:
-        blockers.append("install.sh does not retry failed downloads")
+    if 'while [ "$_try" -le "$_attempts" ]' not in install:
+        blockers.append("install.sh does not retry failed probes according to manifest attempts")
 
     code, tracked_dist = run(["git", "ls-files", "dist"])
     if tracked_dist.strip():
@@ -78,6 +83,28 @@ def main():
     for needle in ('tags: ["v*"]', "SHA256SUMS", "gh release create", "gh release upload", "--format apk"):
         if needle not in workflow:
             blockers.append("release workflow is missing: " + needle)
+
+    manifest_path = "internal/settings/preflight.conf"
+    if "cp internal/settings/preflight.conf release-assets/preflight.conf" not in workflow:
+        blockers.append("release workflow does not publish preflight.conf from " + manifest_path)
+    try:
+        manifest = read(manifest_path)
+    except OSError as exc:
+        manifest = ""
+        blockers.append("cannot read " + manifest_path + ": " + str(exc))
+    if manifest:
+        entries = [
+            line.strip()
+            for line in manifest.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
+        if not entries:
+            blockers.append("preflight manifest is empty")
+        elif any(
+            len(line.split("|")) < 3 or line.split("|", 1)[0] not in ("https", "minver", "source")
+            for line in entries
+        ):
+            blockers.append("preflight manifest has malformed entries")
 
     code, _ = run([sys.executable, "-m", "py_compile", "packaging/build_repo.py", "packaging/release_judge.py"])
     if code != 0:
@@ -91,21 +118,21 @@ def main():
     tmp = tempfile.mkdtemp(prefix="wt-release-judge-")
     try:
         targets = []
-        for line in read("internal/store/preflight.conf").splitlines():
-            if not line.startswith("arch|"):
-                continue
-            parts = line.split("|")
-            if len(parts) < 2 or not parts[1]:
-                continue
-            extra = {}
-            if len(parts) > 2:
-                for item in parts[2].split():
-                    key, sep, value = item.partition("=")
-                    if sep and key and value:
-                        extra[key] = value
-            targets.append((parts[1], extra))
-        if not targets:
-            blockers.append("no architectures declared in internal/store/preflight.conf")
+        if yaml is None:
+            blockers.append("PyYAML is required to read build targets from .github/workflows/release.yml")
+        else:
+            try:
+                workflow_doc = yaml.safe_load(workflow)
+                matrix = workflow_doc["jobs"]["build"]["strategy"]["matrix"]["include"]
+                for item in matrix:
+                    extra = {"GOARCH": item["goarch"]}
+                    if item.get("gomips"):
+                        extra["GOMIPS"] = item["gomips"]
+                    targets.append((item["arch"], extra))
+            except (KeyError, TypeError, ValueError) as exc:
+                blockers.append("cannot read build matrix from .github/workflows/release.yml: " + str(exc))
+        if not targets and not blockers:
+            blockers.append("build matrix declares no architectures in .github/workflows/release.yml")
         built = {}
         for arch, extra in targets:
             binary = os.path.join(tmp, "warp-transportd-" + arch)
