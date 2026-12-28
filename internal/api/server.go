@@ -17,15 +17,39 @@ import (
 	"warp-transport/internal/orchestrator"
 )
 
+// Backend is the orchestrator surface consumed by HTTP handlers. Keeping it
+// as an interface allows contract tests without a live daemon.
+type Backend interface {
+	Snapshot() orchestrator.Snapshot
+	SettingsView() orchestrator.SettingsPayload
+	UpdateSettings(orchestrator.SettingsPayload) error
+	Availability(endpoint, rangeKey string, now time.Time) history.Response
+	Subscribe() (chan []byte, []byte)
+	Unsubscribe(ch chan []byte)
+	JournalTail() []map[string]any
+	StartTransport() error
+	StopTransport() error
+	SetAutostart(enabled bool) error
+	SwitchToReserve() error
+	ReplaceReserve() error
+	RequestRefresh() error
+	RestoreProfiles() error
+	DeletePrimary() error
+	DeleteReserve() error
+	AddVless(raw string) error
+	DeleteVless(id string) error
+	MoveVless(id string, dir int) error
+}
+
 // Server exposes the HTTP API and static UI handler.
 type Server struct {
-	o   *orchestrator.Orchestrator
+	o   Backend
 	ui  http.Handler
 	mux *http.ServeMux
 }
 
 // New returns the API+UI HTTP handler.
-func New(o *orchestrator.Orchestrator, ui http.Handler) http.Handler {
+func New(o Backend, ui http.Handler) http.Handler {
 	s := &Server{o: o, ui: ui, mux: http.NewServeMux()}
 	s.routes()
 	return withCORS(s.mux)
