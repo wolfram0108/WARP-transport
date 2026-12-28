@@ -15,8 +15,8 @@ func (o *Orchestrator) buildSnapshotLocked(now time.Time) Snapshot {
 	search := o.machine.Search()
 	running := p.Running
 	snap := Snapshot{
-		Version:   o.version,
-		Vless:     []VlessInfo{},
+		Version:    o.version,
+		Vless:      []VlessInfo{},
 		HistoryRev: o.historyRev,
 	}
 
@@ -140,6 +140,7 @@ func (o *Orchestrator) buildSnapshotLocked(now time.Time) Snapshot {
 		if parsed, err := vless.Parse(l.URL); err == nil {
 			pub := parsed.Public()
 			vi.Host, vi.Port, vi.Flow = pub.Host, pub.Port, pub.Flow
+			vi.Security, vi.Insecure = pub.Security, pub.Insecure
 		} else {
 			vi.Host = "некорректная ссылка"
 		}

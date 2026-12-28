@@ -49,13 +49,15 @@ type WarpInfo struct {
 }
 
 type VlessInfo struct {
-	ID      string `json:"id"`
-	Host    string `json:"host"`
-	Port    int    `json:"port"`
-	Flow    string `json:"flow"`
-	Primary bool   `json:"primary"`
-	Active  bool   `json:"active"`
-	Healthy bool   `json:"healthy"`
+	ID       string `json:"id"`
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	Flow     string `json:"flow"`
+	Security string `json:"security"`
+	Insecure bool   `json:"insecure"`
+	Primary  bool   `json:"primary"`
+	Active   bool   `json:"active"`
+	Healthy  bool   `json:"healthy"`
 }
 
 type ConnectionInfo struct {

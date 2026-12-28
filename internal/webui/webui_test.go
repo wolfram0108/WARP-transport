@@ -93,3 +93,23 @@ func TestHandlerFaviconAndUnknown(t *testing.T) {
 		t.Fatalf("unknown path = %d, want 404", rec.Code)
 	}
 }
+
+func TestScriptDerivesTunnelProtocolFromLinkSecurity(t *testing.T) {
+	h := Handler()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/warp-panel.js", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET script = %d", rec.Code)
+	}
+	script := rec.Body.String()
+	for _, stale := range []string{"'{flow} · Reality'", "t('tunnel.meta'"} {
+		if strings.Contains(script, stale) {
+			t.Fatalf("script still hardcodes tunnel protocol (%q)", stale)
+		}
+	}
+	for _, want := range []string{"function tunnelMeta(item)", "item.security", "'Reality' : security === 'tls' ? 'TLS'", "без проверки сертификата", "certificate check disabled"} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("script missing protocol-aware tunnel meta fragment %q", want)
+		}
+	}
+}

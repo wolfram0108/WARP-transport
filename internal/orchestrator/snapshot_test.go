@@ -38,7 +38,7 @@ func TestSnapshotContractShapeAndProvisioningReady(t *testing.T) {
 	if snap.Connection.ProxyURL != "socks5://127.0.0.1:10810" || snap.Connection.DNSAddress != "127.0.0.53" || snap.Connection.DNSPort != 53 || snap.Connection.ProxyType != "socks5" {
 		t.Fatalf("connection contract wrong: %+v", snap.Connection)
 	}
-	if len(snap.Vless) != 1 || snap.Vless[0].Host != "vds.example" || snap.Vless[0].Port != 443 || snap.Vless[0].Flow != "xtls-rprx-vision" || !snap.Vless[0].Primary || !snap.Vless[0].Active || !snap.Vless[0].Healthy {
+	if len(snap.Vless) != 1 || snap.Vless[0].Host != "vds.example" || snap.Vless[0].Port != 443 || snap.Vless[0].Flow != "xtls-rprx-vision" || snap.Vless[0].Security != "reality" || snap.Vless[0].Insecure || !snap.Vless[0].Primary || !snap.Vless[0].Active || !snap.Vless[0].Healthy {
 		t.Fatalf("vless view wrong: %+v", snap.Vless)
 	}
 	if snap.Transport.Enabled != true || snap.Transport.Autostart != false || snap.Transport.State == "" {
@@ -172,5 +172,33 @@ func TestApplyPayloadReplacesProbeHealthTargetWithoutDuplicates(t *testing.T) {
 	restored := applyPayload(changed, p)
 	if strings.Join(restored.ProbeTargets, "|") != strings.Join(base.ProbeTargets, "|") {
 		t.Fatalf("restored primary targets = %v, want %v", restored.ProbeTargets, base.ProbeTargets)
+	}
+}
+
+func TestSnapshotVlessExposesTLSInsecureWithoutCredentials(t *testing.T) {
+	s := settings.Settings{ProxyPort: 10810, DNSListen: "127.0.0.53", DNSListenPort: 53, CheckIntervalSeconds: 3, FailThreshold: 2}
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	pb := domain.ProfileBundle{SchemaVersion: 1, Current: map[domain.ProfileRole]*domain.Profile{}, Pending: map[domain.ProfileRole]*domain.Profile{}}
+	secretUUID := "11111111-1111-4111-8111-111111111111"
+	link := "vless://" + secretUUID + "@vds.example:24451?type=tcp&security=tls&sni=git.s38.dev&fp=chrome&flow=xtls-rprx-vision&allowInsecure=1&encryption=none#dev"
+	seed := core.Seed{Running: true, Vless: []domain.VLESSLink{{ID: "l1", URL: link}}}
+	m := core.NewMachine(paramsFromSettings(s), seed, pb, now)
+	o := &Orchestrator{version: "test-version", settings: s, machine: m, historyRev: 1}
+	snap := o.buildSnapshotLocked(now)
+	if len(snap.Vless) != 1 {
+		t.Fatalf("vless view count = %d, want 1", len(snap.Vless))
+	}
+	v := snap.Vless[0]
+	if v.Host != "vds.example" || v.Port != 24451 || v.Flow != "xtls-rprx-vision" || v.Security != "tls" || !v.Insecure {
+		t.Fatalf("TLS insecure view wrong: %+v", v)
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{secretUUID, "allowInsecure", "vless://"} {
+		if strings.Contains(string(raw), secret) {
+			t.Fatalf("snapshot JSON leaked credential/URL material %q: %s", secret, raw)
+		}
 	}
 }

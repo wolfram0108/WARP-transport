@@ -182,7 +182,7 @@
       'tunnel.status.waiting': 'Ожидает',
       'tunnel.status.stopped': 'Остановлена',
       'tunnel.status.unavailable': 'Не отвечает',
-      'tunnel.meta': '{flow} · Reality',
+      'tunnel.insecure': 'без проверки сертификата',
       'tunnel.orderAria': 'Позиция {n}',
       'tunnel.moveUp': 'Переместить выше',
       'tunnel.moveDown': 'Переместить ниже',
@@ -493,7 +493,7 @@
       'tunnel.status.waiting': 'Waiting',
       'tunnel.status.stopped': 'Stopped',
       'tunnel.status.unavailable': 'Not responding',
-      'tunnel.meta': '{flow} · Reality',
+      'tunnel.insecure': 'certificate check disabled',
       'tunnel.orderAria': 'Position {n}',
       'tunnel.moveUp': 'Move up',
       'tunnel.moveDown': 'Move down',
@@ -1435,6 +1435,16 @@
       return { key: 'tunnel.status.waiting', cls: 'waiting' };
     }
 
+    function tunnelMeta(item) {
+      const security = String(item.security || '').toLowerCase();
+      const securityLabel = security === 'reality' ? 'Reality' : security === 'tls' ? 'TLS' : 'VLESS';
+      const parts = [];
+      if (item.flow) parts.push(item.flow);
+      parts.push(securityLabel);
+      if (item.insecure) parts.push(t('tunnel.insecure'));
+      return parts.join(' · ');
+    }
+
     function previewCard() {
       const items = Array.isArray(current && current.vless) ? current.vless : [];
       const rows = items.length
@@ -1445,7 +1455,7 @@
                 <span class="preview-dot" aria-hidden="true">${item.primary ? ICON.route : ICON.link}</span>
                 <div class="preview-info">
                   <div class="preview-host">${esc(item.host)}${item.port ? ':' + esc(item.port) : ''}</div>
-                  <div class="preview-meta">${esc(t('tunnel.meta', { flow: item.flow || 'xtls-rprx-vision' }))}</div>
+                  <div class="preview-meta">${esc(tunnelMeta(item))}</div>
                 </div>
                 <span class="preview-status ${esc(st.cls)}"><span class="dot"></span>${esc(t(st.key))}</span>
               </div>`;
@@ -1733,7 +1743,7 @@
           <span class="order-badge" aria-label="${esc(t('tunnel.orderAria', { n: i + 1 }))}">${i + 1}</span>
           <div class="tunnel-server">
             <div class="tunnel-host">${esc(item.host)}${item.port ? ':' + esc(item.port) : ''}</div>
-            <div class="tunnel-meta">${esc(t('tunnel.meta', { flow: item.flow || 'xtls-rprx-vision' }))}</div>
+              <div class="tunnel-meta">${esc(tunnelMeta(item))}</div>
           </div>
           <div class="tunnel-badges">
             <span class="badge ${item.primary ? 'badge-dark' : 'badge-soft'}">${esc(t(item.primary ? 'tunnel.role.primary' : 'tunnel.role.reserve'))}</span>
