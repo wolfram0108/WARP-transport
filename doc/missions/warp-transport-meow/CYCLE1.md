@@ -37,7 +37,7 @@ tags: [warp-transport, mission, cycle1, plan, clients]
 
 ## 3. Очередность работ цикла 1
 
-**Состояние на 2026-12-28:** A выполнен (эталон `reference/pre-rewrite-27-12`); B–H — код и юнит-тесты пройдены; все внутренние пакеты имеют тесты, `go vet ./...` — 0, `go test ./... -count=1` и `go build ./...` зелёные на `0ff8c17`. VM142 (24.10.8) и VM143 (25.12.6 apk): S1 без VLESS PASS (17.3 с на VM143), VLESS up, смена MTU/ротация, S3-VM/S4-VM/S5-VM PASS; на VM142 также target_unavailable, API/SSE/localdns и живой graceful-drain с реальным медленным соединением (15.006 с, forced=true, closed=1). Клиенты обновлены до `b66dec1`: S1 с чистого старта PASS (client1 34.7 с; client2 после внешнего WARP-handshake отказа — повтор 49.9 с), S2 10 МиБ 46.54/47.64 Мбит/с, два параллельных S3 (после восстановления 18/18), DNS/одинаковые адреса/ROM/API/SSE, live multi-link failover на client1. Не выполнены: I (живые отмена/таймаут in-flight, частичная регистрация (1 из 3), отказы отдельных стратегий провижининга, scheduled_refresh; откат при неудачном обновлении проверен вживую), J-остатки (live recover мультиссылок, дальнейшие естественные наблюдения), CI-workflow (GitHub Actions не запускался), прокликивание UI, K; `install.sh install` на реальных mipsel/aarch64 проверен (RC=0, client1/client2).
+**Состояние на 2026-12-28:** A выполнен (эталон `reference/pre-rewrite-27-12`); B–H — код и юнит-тесты пройдены; все внутренние пакеты имеют тесты, `go vet ./...` — 0, `go test ./... -count=1` и `go build ./...` зелёные на `e5361f0`. VM142 (24.10.8) и VM143 (25.12.6 apk): S1 без VLESS PASS (17.3 с на VM143), VLESS up, смена MTU/ротация, S3-VM/S4-VM/S5-VM PASS; на VM142 также target_unavailable, API/SSE/localdns и живой graceful-drain с реальным медленным соединением (15.006 с, forced=true, closed=1). Клиенты обновлены до `b66dec1`: S1 с чистого старта PASS (client1 34.7 с; client2 после внешнего WARP-handshake отказа — повтор 49.9 с), S2 10 МиБ 46.54/47.64 Мбит/с, два параллельных S3 (после восстановления 18/18), DNS/одинаковые адреса/ROM/API/SSE, live multi-link failover на client1. Не выполнены: I (живые отмена/таймаут in-flight, частичная регистрация (1 из 3), отказы отдельных стратегий провижининга, scheduled_refresh; откат при неудачном обновлении проверен вживую), J-остатки (live recover мультиссылок, дальнейшие естественные наблюдения), CI-workflow (GitHub Actions не запускался), прокликивание UI, K; `install.sh install` на реальных mipsel/aarch64 проверен (RC=0, client1/client2).
 
 ### Этап A. Согласование и сохранение эталона
 
@@ -136,3 +136,39 @@ tags: [warp-transport, mission, cycle1, plan, clients]
 1. Повторное независимое ревью миссии — по желанию.
 2. Решение о релизе — только после конечной точки, отдельно.
 
+
+### Матрица покрытия инвариантов I1–I29 (2026-12-28)
+
+Составлена по ENDPOINT-LIFECYCLE.md: для каждого инварианта — автоматические проверки и/или live-сырьё. Непокрытых пунктов нет; где определяющим является архитектурный контракт, это указано явно.
+
+| ID | Чем подтверждён |
+|---|---|
+| I1 | Состояния и роли хранит только `core.Machine`; `kernelnet.Adapter` не содержит ролей/команд ролей; `TestCoreHasNoSleepSynchronizationOrIOImports`, `internal/kernelnet/kernelnet_test.go` (Open/Close только namespace), live S3–S5/rotation |
+| I2 | `TestVGateStandbyPromoteActive`, `TestManualSwitchRejectedKeepsTrafficOnActive`, `TestActiveWThresholdPromotesStandbyThenDrains`; live S1/S3/S4/S5 |
+| I3 | `TestOpenSequenceAndManifestIntents`, `TestOpenCancelMidwayCleansEverything`, `domain.TestSlotNamespaceMapping`; live kernelnet cancel/timeout |
+| I4 | `kernelnet.Open` всегда создаёт новый link и делает один setconf; `TestOpenSequenceAndManifestIntents`, `TestRotationRollsBackToPreviousProfileOnFailure`; live graceful-drain/ротация MTU |
+| I5 | `TestOpenSequenceAndManifestIntents`, `TestVGateStandbyPromoteActive`; live S1 (WarpReady→VerifyingV→Standby/Active), kernelnet cancel |
+| I6 | `TestRecoverRemovesOwnedLeftoversInClosingOrder`, `TestOpenFailureCleansEverythingAndKeepsNoSecret`; live graceful-drain и kernelnet cancel/timeout (`rule del → route flush → link del`) |
+| I7 | `TestSingleWFailureDoesNotClose`, `TestMultiLinkFailoverAndRecovery` (одиночный промах не меняет выбор); live S3 (порог W/V) |
+| I8 | `TestTargetUnavailableIsNotAnEndpointFailure`, `TestProbeTargetUnavailableDoesNotQuarantineCandidate`, `TestBootstrapVerificationFailuresRestartSearchWithoutVless`; live target_unavailable и S1 без VLESS |
+| I9 | `TestHandshakeOnlyNotAccepted`; live S1 (`candidate_verified` по реальному HTTP, не handshake) |
+| I10 | `TestActiveFailureWithoutReserveClearsSelectorAndSearchesEmergency`, `TestActiveProfileRotationUsesHealthyReserveAndRebuildsOldSlot`; live S3/S4 (Active не тронут) |
+| I11 | `TestPlanBackgroundRandomBatch`, `TestPlanEmergencyIgnoresQuarantineAndRotates`, `TestPlanBootstrapPreferredThenAnchorsThenRandom`; discovery tests; live S1 (один `wtprobe1`, три кандидата) |
+| I12 | `TestBootstrapStopsAtThreeAndRanksByLatency`, `TestEmergencyIgnoresQuarantineInPlanRequest`, `TestBootstrapVerificationFailuresRestartSearchWithoutVless`; live S1/emergency |
+| I13 | `TestRotationRollsBackToPreviousProfileOnFailure`, `TestActiveProfileRotationUsesHealthyReserveAndRebuildsOldSlot`; live S4/S5 (старый резерв до проверки кандидата) |
+| I14 | `TestQuarantineGrowsAndBounded`, `TestEmergencyIgnoresQuarantineInPlanRequest`, `TestTTLOnlyLowersPriorityNeverDeletes`; live S3 |
+| I15 | `orchestrator.TestResourceSampleFields`; по контракту `ResourceSample`/замер скорости не входят в события решений ядра (код-контракт), live S3 под трафиком |
+| I16 | `TestOpenCancelMidwayCleansEverything`, `TestStopDuringOpeningClosesPartiallyOpenedSession`, `TestStopCancelsSearchAndLateProbeResultIsIgnored`, `discovery.TestProbeCanceledContextDoesNoKernelWork`; live kernelnet cancel/timeout (реальные объекты) |
+| I17 | `storage.TestSaveStateIsPureAndRoundTripsExactly`, `TestFreshStateHasNoRolesOrEndpoints`, `domain`/`storage` round-trip; live сохранение без скрытой нормализации |
+| I18 | `TestRestartResetsSessionsAndMarksPoolStale`; live `selector_change result:"reapplied"` после CoreReady/перезапуска движка (vless-live-recover, VM142) |
+| I19 | `TestForeignInterfaceIsConflictAndNotTouched`, `TestForeignRuleAtOurPrefIsConflict`; live отказ при чужом `warpk-a` и чистая уборка |
+| I20 | `TestRecoverRemovesOwnedLeftoversInClosingOrder`, `TestOpenFailureCleansEverythingAndKeepsNoSecret`; live остановки/отмена: `procs=0 ifaces=0 rules=0`, таблицы пусты, манифест удалён |
+| I21 | `TestCoreHasNoSleepSynchronizationOrIOImports` (скан чистых файлов `internal/core`) |
+| I22 | `TestBootstrapVerificationFailuresRestartSearchWithoutVless`; live S1 без VLESS (client1 34.7 с, client2 49.9 с, VM143 17.3 с) |
+| I23 | `TestVFailThresholdDiscardsSlotEvenWhenWOK`, `TestVGateStandbyPromoteActive`; live S5 (W=OK, V=FAIL → выбрасывание) |
+| I24 | `TestVFailThresholdDiscardsSlotEvenWhenWOK`; live S5-VM (V-порог при W=OK, promote/замена слота) |
+| I25 | `TestVUnknownWhenCoreNotReadyIsNotFailure`; live S1 без VLESS (V=Unknown не отказ, WarpReady) |
+| I26 | `TestBootstrapStopsAtThreeAndRanksByLatency`, `TestPlanBootstrapPreferredThenAnchorsThenRandom`, `TestPlanUsesConfiguredHostEvenWithoutScanUniverse`; live S1 `candidate_verified=3` |
+| I27 | `TestTTLOnlyLowersPriorityNeverDeletes`, `TestRestartResetsSessionsAndMarksPoolStale`; live ротация/карантин |
+| I28 | `TestVGateStandbyPromoteActive`, `TestVUnknownWhenCoreNotReadyIsNotFailure`, `TestBootstrapVerificationFailuresRestartSearchWithoutVless`, `TestMultiLinkFailoverAndRecovery`; live WarpReady без VLESS и V-гейт |
+| I29 | `kernelnet.TestOpenSequenceAndManifestIntents`, `TestOpenCancelMidwayCleansEverything`, `TestRecoverRemovesOwnedLeftoversInClosingOrder`; live kernelnet cancel/timeout (намерения в манифесте до объектов, уборка по манифесту, манифест пуст) |
