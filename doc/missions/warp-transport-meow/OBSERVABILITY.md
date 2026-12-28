@@ -3,7 +3,7 @@ title: "Самописец и наблюдаемость для клиентск
 description: "Рабочая схема структурированного журнала переходов, замеров и сбора доказательств на client1/client2 без влияния на трафик и без утечки секретов."
 type: spec
 status: draft
-updated: 2026-12-27
+updated: 2026-12-28
 scope: [warp-transport]
 tags: [warp-transport, observability, journal, diagnostics, clients, spec]
 ---
@@ -88,3 +88,10 @@ tags: [warp-transport, observability, journal, diagnostics, clients, spec]
 - Не управляет слотами, не влияет на выбор/удержание и не является источником решений.
 - Не читает и не логирует VLESS-ссылки, ключи, `warp.json`, пароли, токены.
 - Не пишет на флеш-память и не требует установки внешних инструментов на клиент.
+
+## Фактические наблюдения 2026-12-28 (UTC)
+
+- `journal_start` содержит `version`, `arch`, `kernel` (из `/proc/sys/kernel/osrelease`), `openwrt` (из `/etc/os-release`), `instance_id`, `ts`; подтверждено на VM142 (`6.6.144`, OpenWrt 24.10.8), VM143 (`6.12.112`, OpenWrt 25.12.6), client1 (`6.6.93`, OpenWrt 24.10.2), client2 (`6.6.73`, OpenWrt 24.10.0).
+- `resource_sample` пишется на каждом переходе состояния (`state_transition`); период периодического сэмпла остаётся исследовательским параметром (в настройках не заведён). Поля: `load1`, `mem_available_kb`, `own_ifaces`, `own_rules`, `own_procs` (0/1 — работает ли наш `meow`), `pool_count`.
+- Замеры на client1 (mipsel, 3-минутный S3): `load1` 0.14–0.79, `mem_available_kb` ~116 000–119 000, `own_ifaces`/`own_rules` 2/2, `own_procs` 1, `pool_count` 0–2. client2 (aarch64): `load1` 0.34–0.40, `mem_available_kb` ~34 000–43 000, `own_ifaces`/`own_rules` 1–2, `own_procs` 1. Источник: `warp-transport-dev/evidence/clients-2026-12-27/deploy-s3-master-3d8af04-20261228-0402.txt` и журналы инцидента.
+- `events.ndjson` на tmpfs ротируется по `LOG_MAX_BYTES` с архивами `.1..N` (`LOG_KEEP`); в штатных прогонах `errors=0`; VM142/143 после остановки — `journal_stop` и отсутствие файлов ресурсов.
