@@ -1439,6 +1439,7 @@
       const security = String(item.security || '').toLowerCase();
       const securityLabel = security === 'reality' ? 'Reality' : security === 'tls' ? 'TLS' : 'VLESS';
       const parts = [];
+      if (String(item.protocol || '').toLowerCase() === 'trojan') parts.push('Trojan');
       if (item.flow) parts.push(item.flow);
       parts.push(securityLabel);
       if (item.insecure) parts.push(t('tunnel.insecure'));

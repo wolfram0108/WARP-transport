@@ -139,6 +139,7 @@ func (o *Orchestrator) buildSnapshotLocked(now time.Time) Snapshot {
 		vi := VlessInfo{ID: l.ID, Primary: i == 0, Active: l.ID == activeLink && running, Healthy: true}
 		if parsed, err := vless.Parse(l.URL); err == nil {
 			pub := parsed.Public()
+			vi.Protocol = pub.Protocol
 			vi.Host, vi.Port, vi.Flow = pub.Host, pub.Port, pub.Flow
 			vi.Security, vi.Insecure = pub.Security, pub.Insecure
 		} else {

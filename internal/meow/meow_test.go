@@ -51,6 +51,34 @@ func TestRenderYAMLMinimalContract(t *testing.T) {
 	}
 }
 
+func TestRenderPanelTLSLinks(t *testing.T) {
+	links := []domain.VLESSLink{
+		{ID: "v", URL: "vless://11111111-1111-4111-8111-111111111111@213.193.199.99:24451?alpn=h2%2Chttp%2F1.1&flow=xtls-rprx-vision&fp=chrome&pcs=f847a0c7a3e3a3a352a0eb9b98aad802273bfd4b1eeb6211e55daa9f235aca8f&security=tls&sni=git.s38.dev&type=tcp&vcn=git.s38.dev#vless-tls-vision-owner"},
+		{ID: "t", URL: "trojan://trojan-password-test@213.193.199.99:24452?alpn=h2%2Chttp%2F1.1&fp=chrome&pcs=f847a0c7a3e3a3a352a0eb9b98aad802273bfd4b1eeb6211e55daa9f235aca8f&security=tls&sni=git.s38.dev&type=tcp&vcn=git.s38.dev#trojan-tls-owner"},
+		{ID: "p", URL: "vless://11111111-1111-4111-8111-111111111111@213.193.199.99:24453?type=tcp&encryption=none&security=none#vless-tcp-owner"},
+	}
+	out, err := RenderYAML(links, 10810, "")
+	if err != nil {
+		t.Fatalf("render panel TLS links: %v", err)
+	}
+	text := string(out)
+	for _, want := range []string{
+		"type: vless", "uuid: \"11111111-1111-4111-8111-111111111111\"",
+		"type: trojan", "password: \"trojan-password-test\"", "sni: \"git.s38.dev\"",
+		"port: 24451", "port: 24452", "skip-cert-verify: true",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("yaml missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Count(text, "skip-cert-verify: true") != 4 {
+		t.Fatalf("expected both slots to skip cert verification for both TLS links:\n%s", text)
+	}
+	if !strings.Contains(text, "port: 24453") {
+		t.Fatalf("plain VLESS link missing:\n%s", text)
+	}
+}
+
 func TestClientSelectDelayConnections(t *testing.T) {
 	var mu sync.Mutex
 	selected := ""

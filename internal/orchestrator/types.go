@@ -50,6 +50,7 @@ type WarpInfo struct {
 
 type VlessInfo struct {
 	ID       string `json:"id"`
+	Protocol string `json:"protocol,omitempty"`
 	Host     string `json:"host"`
 	Port     int    `json:"port"`
 	Flow     string `json:"flow"`

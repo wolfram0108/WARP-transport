@@ -76,26 +76,40 @@ func RenderYAML(links []domain.VLESSLink, proxyPort int, apiController string) (
 		link := parsed[i]
 		for _, s := range domain.Slots() {
 			w("  - name: %s\n", yamlScalar(VlessTagFor(s, l.ID, i)))
-			w("    type: vless\n")
 			w("    server: %s\n", yamlScalar(link.Host))
 			w("    port: %d\n", link.Port)
-			w("    uuid: %s\n", yamlScalar(link.UUID))
-			w("    network: tcp\n")
-			w("    udp: true\n")
-			if link.Flow != "" {
-				w("    flow: %s\n", yamlScalar(link.Flow))
-			}
-			w("    tls: true\n")
-			w("    servername: %s\n", yamlScalar(link.SNI))
-			w("    client-fingerprint: %s\n", yamlScalar(link.FP))
-			if link.Security == "tls" {
+			if link.Protocol == "trojan" {
+				w("    type: trojan\n")
+				w("    password: %s\n", yamlScalar(link.Password))
+				w("    network: tcp\n")
+				w("    udp: true\n")
+				w("    sni: %s\n", yamlScalar(link.SNI))
 				if link.Insecure {
 					w("    skip-cert-verify: true\n")
 				}
-			} else {
-				w("    reality-opts:\n")
-				w("      public-key: %s\n", yamlScalar(link.PBK))
-				w("      short-id: %s\n", yamlScalar(link.SID))
+				w("    routing-mark: %d\n", s.FWMark())
+				continue
+			}
+			w("    type: vless\n")
+			w("    uuid: %s\n", yamlScalar(link.UUID))
+			w("    network: tcp\n")
+			w("    udp: true\n")
+			if link.Security != "none" {
+				if link.Flow != "" {
+					w("    flow: %s\n", yamlScalar(link.Flow))
+				}
+				w("    tls: true\n")
+				w("    servername: %s\n", yamlScalar(link.SNI))
+				w("    client-fingerprint: %s\n", yamlScalar(link.FP))
+				if link.Security == "tls" {
+					if link.Insecure {
+						w("    skip-cert-verify: true\n")
+					}
+				} else {
+					w("    reality-opts:\n")
+					w("      public-key: %s\n", yamlScalar(link.PBK))
+					w("      short-id: %s\n", yamlScalar(link.SID))
+				}
 			}
 			// Per-node mark routes only this exit's sockets through its WARP slot.
 			w("    routing-mark: %d\n", s.FWMark())
