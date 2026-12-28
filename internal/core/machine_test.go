@@ -1212,3 +1212,70 @@ func TestBootstrapVerificationFailuresRestartSearchWithoutVless(t *testing.T) {
 		t.Fatalf("emergency search must still be active until candidates are produced")
 	}
 }
+
+func closeEffectFor(fx []Effect, slot domain.SlotID) *EffectCloseSession {
+	for _, e := range effectsOfType[EffectCloseSession](fx) {
+		if e.Slot == slot {
+			c := e
+			return &c
+		}
+	}
+	return nil
+}
+
+func TestStopDrainsActiveGracefullyAndClosesBothSlots(t *testing.T) {
+	h := setupActiveAndStandby(t)
+	fx := h.apply(EvCmdStop{At: h.at(time.Second)})
+	if h.m.Running() {
+		t.Fatalf("machine must be stopped after EvCmdStop")
+	}
+	if h.slot(domain.SlotA).State != domain.StateActive {
+		t.Fatalf("Active must stay selected until the selector clear is applied, got %s", h.slot(domain.SlotA).State)
+	}
+	if h.slot(domain.SlotB).State != domain.StateClosing {
+		t.Fatalf("Standby must enter Closing on stop, got %s", h.slot(domain.SlotB).State)
+	}
+	closeB := closeEffectFor(fx, domain.SlotB)
+	if closeB == nil {
+		t.Fatalf("Standby close effect missing on stop: %#v", fx)
+	}
+	var clear *EffectSelectSlot
+	for _, e := range effectsOfType[EffectSelectSlot](fx) {
+		if e.Slot == "" {
+			c := e
+			clear = &c
+		}
+	}
+	if clear == nil {
+		t.Fatalf("stop must clear the engine selector: %#v", fx)
+	}
+	fx = h.apply(EvSelectorApplied{At: h.at(time.Second), OpID: clear.OpID, Slot: "", Gen: 0})
+	if h.slot(domain.SlotA).State != domain.StateDraining {
+		t.Fatalf("old Active must be Draining after selector clear, got %s", h.slot(domain.SlotA).State)
+	}
+	drains := effectsOfType[EffectDrain](fx)
+	if len(drains) != 1 || drains[0].Slot != domain.SlotA || drains[0].Mode != domain.DrainGraceful {
+		t.Fatalf("stop must drain old Active gracefully, got %#v", drains)
+	}
+	// While draining, the slot is still Closing only after DrainCompleted.
+	fx = h.apply(EvDrainCompleted{At: h.at(time.Second), OpID: drains[0].OpID, Slot: domain.SlotA, Gen: drains[0].Gen, Mode: domain.DrainGraceful})
+	if h.slot(domain.SlotA).State != domain.StateClosing {
+		t.Fatalf("slot A must be Closing after drain completion, got %s", h.slot(domain.SlotA).State)
+	}
+	closeA := closeEffectFor(fx, domain.SlotA)
+	if closeA == nil {
+		t.Fatalf("CloseSession effect for slot A missing after drain: %#v", fx)
+	}
+	fx = h.apply(EvSlotClosed{At: h.at(time.Second), OpID: closeB.OpID, Slot: domain.SlotB, Gen: closeB.Gen})
+	fx = h.apply(EvSlotClosed{At: h.at(time.Second), OpID: closeA.OpID, Slot: domain.SlotA, Gen: closeA.Gen})
+	if h.slot(domain.SlotA).State != domain.StateEmpty || h.slot(domain.SlotB).State != domain.StateEmpty {
+		t.Fatalf("both slots must be Empty after close confirmations, got A=%s B=%s", h.slot(domain.SlotA).State, h.slot(domain.SlotB).State)
+	}
+	// A second Stop and later ticks must be no-ops while stopped.
+	if fx = h.apply(EvCmdStop{At: h.at(time.Second)}); len(fx) != 0 {
+		t.Fatalf("repeated stop must emit no effects, got %#v", fx)
+	}
+	if fx = h.tick(10 * time.Second); len(fx) != 0 {
+		t.Fatalf("ticks after stop must emit no effects, got %#v", fx)
+	}
+}
