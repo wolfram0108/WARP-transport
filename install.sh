@@ -64,6 +64,10 @@ pkg_add() {
 pkg_add_file() {
   if [ "$PM" = opkg ]; then opkg install "$@" >/tmp/wt-opkg-dep.log 2>&1; else apk add --allow-untrusted "$@" >/tmp/wt-apk-dep.log 2>&1; fi
 }
+pkg_reinstall_file() {
+  # Same-version packages must still replace the installed binary on reinstall.
+  if [ "$PM" = opkg ]; then opkg install --force-reinstall "$@" >/tmp/wt-opkg-dep.log 2>&1; else apk add --allow-untrusted --force-reinstall "$@" >/tmp/wt-apk-dep.log 2>&1; fi
+}
 pkg_del() {
   if [ "$PM" = opkg ]; then opkg remove "$1" >/dev/null 2>&1; else apk del "$1" >/dev/null 2>&1; fi
 }
@@ -278,7 +282,7 @@ install_warp_package() {
     verify_with_sums "$_dest" "$TMP/SHA256SUMS" "$_asset" || die "SHA-256 $_asset не совпадает с SHA256SUMS релиза"
     ok_msg "SHA-256 $_asset подтверждена по SHA256SUMS релиза"
   fi
-  pkg_add_file "$_dest" || die "не удалось установить/обновить warp-transport $_asset"
+  pkg_reinstall_file "$_dest" || die "не удалось установить/обновить warp-transport $_asset"
   pkg_installed warp-transport || die "пакет warp-transport не установился"
   ok_msg "warp-transport ${VERSION} установлен"
   _i=0
