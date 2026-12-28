@@ -87,8 +87,11 @@ ensure_base_tools() {
     command -v "$_t" >/dev/null 2>&1 || die "не найден обязательный инструмент $_t"
   done
   if ! command -v curl >/dev/null 2>&1 || [ ! -f /etc/ssl/certs/ca-certificates.crt ]; then
-    pkg_update || die "не удалось обновить списки пакетов"
-    pkg_add curl ca-bundle || die "не удалось установить curl/ca-bundle"
+    pkg_update >/dev/null 2>&1 || true
+    pkg_add curl ca-bundle >/dev/null 2>&1 || pkg_add curl ca-bundle >/dev/null 2>&1 || true
+    if ! command -v curl >/dev/null 2>&1 || [ ! -f /etc/ssl/certs/ca-certificates.crt ]; then
+      die "не удалось установить curl/ca-bundle"
+    fi
   fi
   command -v curl >/dev/null 2>&1 || die "curl недоступен после установки"
   ok_msg "базовые инструменты и curl доступны"
@@ -361,6 +364,9 @@ main() {
   init_platform
   if [ "$MODE" = remove ]; then remove_all; return $?; fi
   init_sideload
+  # Local sideload packages still resolve their kernel dependencies from the
+  # package feeds, so refresh lists even when curl is already present.
+  pkg_update >/dev/null 2>&1 || true
   ensure_base_tools
   preflight_check
   ensure_awg
