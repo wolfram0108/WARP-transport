@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 )
@@ -76,5 +77,31 @@ func TestLookupDoHErrorStatus(t *testing.T) {
 	defer srv.Close()
 	if _, err := New(time.Second).lookupDoH(context.Background(), srv.URL, "example.test"); err == nil {
 		t.Fatalf("non-200 DoH response must be an error")
+	}
+}
+
+func TestLookupDoHBootstrapDialWorksWithoutDNS(t *testing.T) {
+	var gotName, gotHost string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotName = r.URL.Query().Get("name")
+		gotHost = r.Host
+		_, _ = w.Write([]byte(`{"Answer":[{"type":1,"data":"162.159.192.1"}]}`))
+	}))
+	defer srv.Close()
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatalf("parse test server URL: %v", err)
+	}
+	host := "cloudflare-dns.invalid:" + u.Port()
+	ep := dohEndpoint{URL: "http://" + host + "/dns-query", BootstrapIPs: []string{"127.0.0.1"}}
+	ips, err := New(time.Second).lookupDoHEndpoint(context.Background(), ep, "example.test")
+	if err != nil {
+		t.Fatalf("bootstrap DoH lookup must not require DNS for URL host: %v", err)
+	}
+	if len(ips) != 1 || ips[0] != "162.159.192.1" {
+		t.Fatalf("bootstrap DoH returned %v, want [162.159.192.1]", ips)
+	}
+	if gotName != "example.test" || gotHost != host {
+		t.Fatalf("bootstrap DoH query must keep name and URL host: name=%q host=%q want host=%q", gotName, gotHost, host)
 	}
 }

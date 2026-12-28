@@ -4,6 +4,7 @@ package netresolve
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,8 +18,18 @@ import (
 // DNS/DoH sources from PROVISIONING.md research facts.
 var (
 	publicDNSServers = []string{"77.88.8.8:53", "1.1.1.1:53", "8.8.8.8:53"}
-	dohEndpoints     = []string{"https://1.1.1.1/dns-query", "https://cloudflare-dns.com/dns-query"}
+	dohEndpoints     = []dohEndpoint{
+		{URL: "https://1.1.1.1/dns-query"},
+		// Bootstrap IPs observed on VM142 answering DoH for cloudflare-dns.com;
+		// they keep DoH-by-name usable when DNS cannot resolve its own host.
+		{URL: "https://cloudflare-dns.com/dns-query", BootstrapIPs: []string{"162.159.138.105", "162.159.137.105"}},
+	}
 )
+
+type dohEndpoint struct {
+	URL          string
+	BootstrapIPs []string
+}
 
 // Resolver finds public IPv4 addresses through multiple sources.
 type Resolver struct {
@@ -73,7 +84,7 @@ func (r *Resolver) LookupIPv4(ctx context.Context, host string) ([]string, error
 		}
 	}
 	for _, ep := range dohEndpoints {
-		ips, err := r.lookupDoH(ctx, ep, host)
+		ips, err := r.lookupDoHEndpoint(ctx, ep, host)
 		if err == nil && len(ips) > 0 {
 			return ips, nil
 		}
@@ -88,25 +99,31 @@ func (r *Resolver) LookupIPv4(ctx context.Context, host string) ([]string, error
 }
 
 func (r *Resolver) lookupDoH(ctx context.Context, endpoint, host string) ([]string, error) {
+	return r.lookupDoHEndpoint(ctx, dohEndpoint{URL: endpoint}, host)
+}
+
+func (r *Resolver) lookupDoHEndpoint(ctx context.Context, ep dohEndpoint, host string) ([]string, error) {
 	dctx, cancel := context.WithTimeout(ctx, r.Timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(dctx, http.MethodGet, endpoint+"?name="+host+"&type=A", nil)
+	req, err := http.NewRequestWithContext(dctx, http.MethodGet, ep.URL+"?name="+host+"&type=A", nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/dns-json")
-	client := &http.Client{Timeout: r.Timeout, Transport: &http.Transport{
+	tr := &http.Transport{
 		ForceAttemptHTTP2:   false,
 		TLSHandshakeTimeout: r.Timeout,
-		DialContext:         (&net.Dialer{Timeout: r.Timeout}).DialContext,
-	}}
+		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
+		DialContext:         dohDialContext(ep, r.Timeout),
+	}
+	client := &http.Client{Timeout: r.Timeout, Transport: tr}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("DoH %s: HTTP %d", endpoint, resp.StatusCode)
+		return nil, fmt.Errorf("DoH %s: HTTP %d", ep.URL, resp.StatusCode)
 	}
 	var out struct {
 		Answer []struct {
@@ -128,6 +145,36 @@ func (r *Resolver) lookupDoH(ctx context.Context, endpoint, host string) ([]stri
 		}
 	}
 	return ips, nil
+}
+
+// dohDialContext dials bootstrap IPs first while keeping the URL host for TLS
+// SNI and certificate verification; falls back to normal dialing if needed.
+func dohDialContext(ep dohEndpoint, timeout time.Duration) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if len(ep.BootstrapIPs) == 0 {
+		return (&net.Dialer{Timeout: timeout}).DialContext
+	}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		_, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			port = "443"
+		}
+		d := &net.Dialer{Timeout: timeout}
+		var last error
+		for _, ip := range ep.BootstrapIPs {
+			c, derr := d.DialContext(ctx, network, net.JoinHostPort(ip, port))
+			if derr == nil {
+				return c, nil
+			}
+			last = derr
+		}
+		if c, derr := d.DialContext(ctx, network, addr); derr == nil {
+			return c, nil
+		}
+		if last != nil {
+			return nil, last
+		}
+		return nil, errors.New("no DoH bootstrap addresses")
+	}
 }
 
 func filterPublic(addrs []net.IPAddr) []string {
