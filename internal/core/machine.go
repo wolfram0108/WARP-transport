@@ -24,6 +24,7 @@ type selectorIntent struct {
 
 // linkRuntime is the runtime-only probe state of one VLESS link on one slot.
 type linkRuntime struct {
+	reserve   []qualitySample
 	hasResult bool
 	ok        bool
 	fails     int
@@ -32,19 +33,21 @@ type linkRuntime struct {
 }
 
 type searchRuntime struct {
-	id        string
-	mode      domain.SearchMode
-	round     int
-	done      int
-	total     int
-	queue     []string
-	tried     map[string]bool
-	found     []domain.Candidate
-	inFlight  bool
-	probeOp   uint64
-	current   string
-	startedAt time.Time
-	deadline  time.Time
+	replaceSlot domain.SlotID
+	replaceGen  uint64
+	id          string
+	mode        domain.SearchMode
+	round       int
+	done        int
+	total       int
+	queue       []string
+	tried       map[string]bool
+	found       []domain.Candidate
+	inFlight    bool
+	probeOp     uint64
+	current     string
+	startedAt   time.Time
+	deadline    time.Time
 }
 
 // Machine is the pure decision core: no I/O, no wall-clock reads, no network.
@@ -74,7 +77,6 @@ type Machine struct {
 	closeOps          map[domain.SlotID]uint64
 	wOps              map[domain.SlotID]uint64
 	vOps              map[domain.SlotID]uint64
-	vSlowStreak       map[domain.SlotID]int
 	lastQualitySwitch time.Time
 	drainOps          map[domain.SlotID]uint64
 	selectorOps       map[uint64]selectorIntent
@@ -98,7 +100,7 @@ type Machine struct {
 	bootstrapped   bool
 	searchError    string
 	searchRetryAt  time.Time
-	bootstrapOrder []string
+	candidateOrder []string
 
 	rotationEndpoint  map[domain.SlotID]string
 	openingProfileGen map[domain.SlotID]uint64
@@ -127,7 +129,7 @@ func NewMachine(p Params, seed Seed, profiles domain.ProfileBundle, now time.Tim
 		provReason: map[domain.ProfileRole]string{}, provRetryAt: map[domain.ProfileRole]time.Time{},
 		provFails: map[domain.ProfileRole]int{}, provErr: map[domain.ProfileRole]string{},
 		linkProbes: map[domain.SlotID]map[string]*linkRuntime{}, slotLink: map[domain.SlotID]string{},
-		vCursor: map[domain.SlotID]int{},
+		vCursor:          map[domain.SlotID]int{},
 		rotationEndpoint: map[domain.SlotID]string{}, openingProfileGen: map[domain.SlotID]uint64{},
 	}
 	for _, role := range domain.ProfileRoles() {
@@ -172,8 +174,16 @@ func NewMachine(p Params, seed Seed, profiles domain.ProfileBundle, now time.Tim
 
 // ---- accessors ----
 
-func (m *Machine) Params() Params      { return m.params }
-func (m *Machine) SetParams(p Params)  { m.params = p.withDefaults() }
+func (m *Machine) Params() Params { return m.params }
+func (m *Machine) SetParams(p Params) {
+	if m.params.VMaxLatencyMS != p.VMaxLatencyMS || m.params.FailThresholdV != p.FailThresholdV ||
+		m.params.VReserveWindow != p.VReserveWindow {
+		for _, slot := range domain.Slots() {
+			m.resetQuality(slot)
+		}
+	}
+	m.params = p.withDefaults()
+}
 func (m *Machine) Now() time.Time      { return m.now }
 func (m *Machine) Running() bool       { return m.running }
 func (m *Machine) Autostart() bool     { return m.autostart }
@@ -463,6 +473,7 @@ func (m *Machine) findAlternativeLink(s domain.SlotID, chosen string) string {
 // switchSlotLink changes the exit link of a slot. Traffic of the active (or
 // activating) slot is moved by re-applying the selector with the new tag.
 func (m *Machine) switchSlotLink(s domain.SlotID, linkID, reason string, effects *[]Effect) {
+	m.resetQuality(s)
 	m.slotLink[s] = linkID
 	sl := m.slots[s]
 	m.journalEvent("vless_switch", map[string]any{"slot": string(s), "generation": sl.Generation, "link_id": linkID, "reason": reason})
@@ -476,6 +487,7 @@ func (m *Machine) switchSlotLink(s domain.SlotID, linkID, reason string, effects
 // resetSlotLinks forgets runtime link health of a slot (new session or link
 // list change) and starts over from the highest-priority link.
 func (m *Machine) resetSlotLinks(s domain.SlotID) {
+	m.resetQuality(s)
 	delete(m.linkProbes, s)
 	delete(m.slotLink, s)
 	if m.vCursor != nil {
@@ -674,16 +686,37 @@ func (m *Machine) activeSlot() (domain.SlotID, *domain.Slot) {
 func (m *Machine) findStandbyHealthy() (domain.SlotID, *domain.Slot) {
 	for _, s := range domain.Slots() {
 		sl := m.slots[s]
-		if sl != nil && sl.State == domain.StateStandby && sl.W == domain.CheckOK && sl.V == domain.CheckOK {
+		if m.canServeReserve(s) {
 			return s, sl
 		}
 	}
 	return "", nil
 }
 
-func (m *Machine) canServeReserve(s domain.SlotID) bool {
+func (m *Machine) resetQuality(s domain.SlotID) {
 	sl := m.slots[s]
-	return sl != nil && sl.State == domain.StateStandby && sl.W == domain.CheckOK && sl.V == domain.CheckOK
+	sl.VFastStreak, sl.VSlowStreak = 0, 0
+	sl.VChecked = time.Time{}
+	for _, link := range m.linkProbes[s] {
+		link.reserve = nil
+	}
+}
+
+func (m *Machine) ReserveReady(s domain.SlotID) bool {
+	return m.params.ReserveReady(m.slots[s], m.now)
+}
+
+func (p Params) ReserveReady(sl *domain.Slot, now time.Time) bool {
+	return usableReserve(sl) && (p.VMaxLatencyMS <= 0 ||
+		(sl.VFastStreak >= p.FailThresholdV && now.Sub(sl.VChecked) <= 2*p.ProbePeriod))
+}
+
+func usableReserve(sl *domain.Slot) bool {
+	return sl != nil && sl.State == domain.StateStandby && sl.W == domain.CheckOK && sl.V == domain.CheckOK && sl.VFails == 0 && sl.WFails == 0
+}
+
+func (m *Machine) canServeReserve(s domain.SlotID) bool {
+	return usableReserve(m.slots[s])
 }
 
 func (m *Machine) hasTransientSlot() bool {
@@ -763,6 +796,30 @@ func (m *Machine) removePoolEndpoint(ep string, state domain.CandidateState, rea
 	}
 }
 
+func (m *Machine) recordQuality(ep string, bad bool) {
+	rec := m.endpoints[ep]
+	if rec == nil {
+		rec = &domain.EndpointRecord{}
+		m.endpoints[ep] = rec
+	}
+	rec.VChecks++
+	if bad {
+		rec.VBad++
+	}
+	rec.VLastChecked = m.now
+}
+
+func (m *Machine) clearQuarantine(ep string) {
+	rec := m.endpoints[ep]
+	if rec == nil || rec.VChecks == 0 {
+		delete(m.endpoints, ep)
+		return
+	}
+	rec.QuarantinedUntil = time.Time{}
+	rec.Reason = ""
+	rec.WFails, rec.VFails = 0, 0
+}
+
 func (m *Machine) clearQuarantineForW(ep string) {
 	rec := m.endpoints[ep]
 	if rec == nil {
@@ -771,15 +828,7 @@ func (m *Machine) clearQuarantineForW(ep string) {
 	if rec.Reason == reasonVlessUnreachable || rec.Reason == reasonVSlow {
 		return
 	}
-	delete(m.endpoints, ep)
-}
-
-func (m *Machine) clearQuarantineForV(ep string) {
-	rec := m.endpoints[ep]
-	if rec == nil {
-		return
-	}
-	delete(m.endpoints, ep)
+	m.clearQuarantine(ep)
 }
 
 // recordFailure increments failure counters and sets a growing quarantine.
@@ -822,9 +871,17 @@ func (m *Machine) recordFailure(ep, reason, kind string) {
 	m.journalEvent("candidate_quarantined", map[string]any{"endpoint": ep, "reason": reason, "cooldown_ms": d.Milliseconds()})
 }
 
+func (m *Machine) qualityPenalty(ep string) float64 {
+	rec := m.endpoints[ep]
+	if rec == nil || rec.VChecks == 0 {
+		return 0.5
+	}
+	return float64(rec.VBad) / float64(rec.VChecks)
+}
+
 func (m *Machine) pickBestCandidate() (domain.Candidate, bool) {
 	// bootstrap priority order first
-	for _, ep := range m.bootstrapOrder {
+	for _, ep := range m.candidateOrder {
 		for _, c := range m.pool {
 			if c.Endpoint == ep {
 				return c, true
@@ -855,6 +912,10 @@ func (m *Machine) pickBestCandidate() (domain.Candidate, bool) {
 	sort.SliceStable(list, func(i, j int) bool {
 		if list[i].fresh != list[j].fresh {
 			return list[i].fresh
+		}
+		left, right := m.qualityPenalty(list[i].c.Endpoint), m.qualityPenalty(list[j].c.Endpoint)
+		if left != right {
+			return left < right
 		}
 		if list[i].c.WLatencyMS != list[j].c.WLatencyMS {
 			return list[i].c.WLatencyMS < list[j].c.WLatencyMS
@@ -1030,6 +1091,7 @@ func (m *Machine) onSelectorApplied(e EvSelectorApplied, effects *[]Effect) {
 			if sl := m.slots[e.Slot]; sl != nil && sl.Generation == e.Gen && sl.State == domain.StateActivating {
 				t := sl
 				m.transition(t, e.Slot, domain.StateActive, "selector_applied")
+				m.resetQuality(e.Slot)
 				t.Role = domain.RolePrimary
 			}
 		}
@@ -1044,6 +1106,13 @@ func (m *Machine) onSelectorApplied(e EvSelectorApplied, effects *[]Effect) {
 		t := m.slots[intent.target]
 		if t != nil && t.Generation == intent.gen && t.State == domain.StateActivating {
 			m.transition(t, intent.target, domain.StateActive, intent.reason)
+			m.resetQuality(intent.target)
+			// A probe started while in reserve cannot qualify the new primary.
+			if m.vOps[intent.target] != 0 {
+				delete(m.vOps, intent.target)
+				m.vCursor[intent.target] = 0
+				m.nextV[intent.target] = m.now
+			}
 			t.Role = domain.RolePrimary
 			t.W = domain.CheckOK
 			if t.V == domain.CheckUnknown && m.canVerifyV() {
@@ -1053,7 +1122,17 @@ func (m *Machine) onSelectorApplied(e EvSelectorApplied, effects *[]Effect) {
 		if intent.oldActive != "" && intent.oldActive != intent.target {
 			if old := m.slots[intent.oldActive]; old != nil && old.State == domain.StateActive {
 				m.journalEvent("selector_change", map[string]any{"from_slot": string(intent.oldActive), "to_slot": string(intent.target), "result": "applied", "generation": e.Gen})
-				m.emitDrain(intent.oldActive, intent.mode, intent.reason, effects)
+				if intent.reason == "v_latency" && old.W == domain.CheckOK && old.V == domain.CheckOK {
+					// Existing connections can finish on the same interface after the selector moves.
+					old.Role = domain.RoleReserve
+					m.transition(old, intent.oldActive, domain.StateStandby, "quality_demote")
+					m.resetQuality(intent.oldActive)
+					delete(m.vOps, intent.oldActive)
+					m.vCursor[intent.oldActive] = 0
+					m.nextV[intent.oldActive] = m.now
+				} else {
+					m.emitDrain(intent.oldActive, intent.mode, intent.reason, effects)
+				}
 			}
 		} else {
 			m.journalEvent("selector_change", map[string]any{"from_slot": "", "to_slot": string(intent.target), "result": "applied", "generation": e.Gen})
@@ -1356,6 +1435,7 @@ func (m *Machine) onVlessObserved(e EvVlessObserved, effects *[]Effect) {
 	// Unknown (engine not ready or link not configured) is never a failure.
 	if !e.OK && (e.Reason == "not_configured" || e.Reason == "core_not_ready" || e.Reason == "unknown" || e.Reason == "") {
 		sl.V = domain.CheckUnknown
+		m.resetQuality(e.Slot)
 		if sl.State == domain.StateVerifyingV {
 			m.transition(sl, e.Slot, domain.StateWarpReady, "v_unknown")
 		}
@@ -1372,9 +1452,6 @@ func (m *Machine) onVlessObserved(e EvVlessObserved, effects *[]Effect) {
 		// Untagged observations belong to the currently selected link.
 		e.LinkID = chosen
 	}
-	if m.vSlowStreak == nil {
-		m.vSlowStreak = map[domain.SlotID]int{}
-	}
 	lr := m.linkRuntimeFor(e.Slot, e.LinkID)
 	lr.hasResult = true
 	lr.latencyMS = e.LatencyMS
@@ -1389,15 +1466,26 @@ func (m *Machine) onVlessObserved(e EvVlessObserved, effects *[]Effect) {
 	}
 
 	if e.LinkID == chosen {
+		m.recordQuality(sl.Endpoint, !e.OK || e.Reason == reasonVSlow)
 		if e.OK {
+			// The next observation includes the probe interval and its own dial time.
+			if m.now.Sub(sl.VChecked) > 2*m.params.ProbePeriod+m.params.VProbeTimeout {
+				m.resetQuality(e.Slot)
+			}
+			sl.VChecked = m.now
+			if sl.State == domain.StateStandby || sl.State == domain.StateVerifyingV || sl.State == domain.StateWarpReady {
+				lr.observeReserve(m.now, m.params.VReserveWindow, e.Reason == reasonVSlow)
+			}
 			if e.Reason == reasonVSlow {
-				m.vSlowStreak[e.Slot]++
+				sl.VSlowStreak++
+				sl.VFastStreak = 0
 			} else {
-				m.vSlowStreak[e.Slot] = 0
+				sl.VSlowStreak = 0
+				sl.VFastStreak++
 			}
 			sl.V = domain.CheckOK
 			sl.VFails = 0
-			m.clearQuarantineForV(sl.Endpoint)
+			m.clearQuarantine(sl.Endpoint)
 			switch sl.State {
 			case domain.StateVerifyingV:
 				m.transition(sl, e.Slot, domain.StateStandby, "v_verified")
@@ -1409,7 +1497,7 @@ func (m *Machine) onVlessObserved(e EvVlessObserved, effects *[]Effect) {
 				sl.Role = domain.RoleReserve
 			}
 		} else {
-			m.vSlowStreak[e.Slot] = 0
+			m.resetQuality(e.Slot)
 			sl.VFails = lr.fails
 			sl.VReason = e.Reason
 			if sl.VFails >= m.params.FailThresholdV {
@@ -1418,7 +1506,7 @@ func (m *Machine) onVlessObserved(e EvVlessObserved, effects *[]Effect) {
 					sl.V = domain.CheckOK
 					sl.VFails = 0
 					sl.VReason = ""
-					m.vSlowStreak[e.Slot] = 0
+					m.resetQuality(e.Slot)
 					if alr := m.lookupLinkRuntime(e.Slot, alt); alr != nil {
 						sl.VLatencyMS = alr.latencyMS
 					}
@@ -1450,7 +1538,7 @@ func (m *Machine) onVlessObserved(e EvVlessObserved, effects *[]Effect) {
 			sl.VFails = 0
 			sl.VReason = e.Reason
 			sl.VLatencyMS = e.LatencyMS
-			m.vSlowStreak[e.Slot] = 0
+			m.resetQuality(e.Slot)
 		}
 	}
 	m.continueV(e.Slot, effects)
@@ -1697,6 +1785,47 @@ func (m *Machine) cmdRestoreProfiles(effects *[]Effect) {
 
 // ---- search ----
 
+type qualitySample struct {
+	at   time.Time
+	slow bool
+}
+
+func (lr *linkRuntime) observeReserve(now time.Time, window time.Duration, slow bool) {
+	cutoff := now.Add(-window)
+	for len(lr.reserve) >= 2 && !lr.reserve[1].at.After(cutoff) {
+		lr.reserve = lr.reserve[1:]
+	}
+	lr.reserve = append(lr.reserve, qualitySample{at: now, slow: slow})
+}
+
+func (m *Machine) slowReserve(slot domain.SlotID) bool {
+	sl := m.slots[slot]
+	if m.params.VMaxLatencyMS <= 0 || sl.VSlowStreak < m.params.FailThresholdV ||
+		m.now.Sub(sl.VChecked) > 2*m.params.ProbePeriod {
+		return false
+	}
+	lr := m.lookupLinkRuntime(slot, m.linkForSlot(slot))
+	if lr == nil || len(lr.reserve) < 2 {
+		return false
+	}
+	// Weight elapsed time, since slow requests reduce the number of samples.
+	cutoff := sl.VChecked.Add(-m.params.VReserveWindow)
+	if lr.reserve[0].at.After(cutoff) {
+		return false
+	}
+	var slow time.Duration
+	for i, sample := range lr.reserve[:len(lr.reserve)-1] {
+		if sample.slow {
+			start := sample.at
+			if start.Before(cutoff) {
+				start = cutoff
+			}
+			slow += lr.reserve[i+1].at.Sub(start)
+		}
+	}
+	return slow >= m.params.VReserveWindow*4/5
+}
+
 func (m *Machine) startSearch(mode domain.SearchMode, effects *[]Effect) {
 	if m.search != nil {
 		return
@@ -1710,6 +1839,11 @@ func (m *Machine) startSearch(mode domain.SearchMode, effects *[]Effect) {
 	sr := &searchRuntime{id: id, mode: mode, tried: map[string]bool{}, startedAt: m.now}
 	if mode == domain.SearchBootstrap {
 		sr.deadline = m.now.Add(m.params.BootstrapDeadline)
+	}
+	if mode == domain.SearchBackground {
+		if slot, standby := m.findStandbyHealthy(); standby != nil && m.slowReserve(slot) {
+			sr.replaceSlot, sr.replaceGen = slot, standby.Generation
+		}
 	}
 	m.search = sr
 	m.searchError = ""
@@ -1735,17 +1869,29 @@ func (m *Machine) requestPlan(effects *[]Effect) {
 	sort.Strings(excl)
 	quar := map[string]time.Time{}
 	for ep, rec := range m.endpoints {
-		if rec != nil && !rec.QuarantinedUntil.IsZero() {
+		if rec.Quarantined(m.now) {
 			quar[ep] = rec.QuarantinedUntil
 		}
 	}
-	preferredMap := map[string]bool{}
 	var preferred []string
 	for _, c := range m.pool {
 		preferred = append(preferred, c.Endpoint)
-		preferredMap[c.Endpoint] = true
 	}
-	_ = preferredMap
+	// Recheck one proven lead per batch, leaving room for new addresses.
+	var best string
+	for ep, rec := range m.endpoints {
+		if rec.VChecks < m.params.FailThresholdV || exclude[ep] || sr.tried[ep] || rec.Quarantined(m.now) ||
+			m.qualityPenalty(ep) >= 0.5 {
+			continue
+		}
+		if best == "" || m.qualityPenalty(ep) < m.qualityPenalty(best) ||
+			(m.qualityPenalty(ep) == m.qualityPenalty(best) && rec.VLastChecked.After(m.endpoints[best].VLastChecked)) {
+			best = ep
+		}
+	}
+	if best != "" {
+		preferred = append(preferred, best)
+	}
 	tried := make([]string, 0, len(sr.tried))
 	for ep := range sr.tried {
 		tried = append(tried, ep)
@@ -1805,7 +1951,8 @@ func (m *Machine) nextProbe(effects *[]Effect) {
 		sr.inFlight = true
 		op := m.nextOpID()
 		sr.probeOp = op
-		*effects = append(*effects, EffectProbeCandidate{OpID: op, SearchID: sr.id, Mode: sr.mode, Endpoint: ep})
+		*effects = append(*effects, EffectProbeCandidate{OpID: op, SearchID: sr.id, Mode: sr.mode, Endpoint: ep,
+			VerifyV: sr.replaceSlot != "", Checks: max(3, m.params.FailThresholdV), LimitMS: m.params.VMaxLatencyMS})
 		return
 	}
 	// Current batch done: request another batch for this round.
@@ -1836,7 +1983,26 @@ func (m *Machine) onCandidateVerified(e EvCandidateVerified, effects *[]Effect) 
 	}
 	sr.inFlight = false
 	sr.current = ""
-	delete(m.endpoints, e.Endpoint)
+	if sr.replaceSlot != "" {
+		standby := m.slots[sr.replaceSlot]
+		if e.VLatencyMS <= 0 || e.VLatencyMS > m.params.VMaxLatencyMS {
+			m.nextProbe(effects)
+			return
+		}
+		_, active := m.activeSlot()
+		if active == nil || active.W != domain.CheckOK || active.V != domain.CheckOK || !m.canVerifyV() ||
+			standby.Generation != sr.replaceGen || !m.canServeReserve(sr.replaceSlot) || !m.slowReserve(sr.replaceSlot) {
+			m.finishSearch("reserve_changed", true, effects)
+			m.reconcile(effects)
+			return
+		}
+		m.recordQuality(e.Endpoint, false)
+		m.candidateOrder = append([]string{e.Endpoint}, m.candidateOrder...)
+		m.journalEvent("candidate_v_verified", map[string]any{"endpoint": e.Endpoint, "latency_ms": e.VLatencyMS})
+		m.recordFailure(standby.Endpoint, reasonVSlow, "v")
+		m.beginClose(sr.replaceSlot, reasonVSlow, false, effects)
+	}
+	m.clearQuarantine(e.Endpoint)
 	m.journalEvent("w_check", map[string]any{"slot": "probe", "generation": 0, "ok": true, "latency_ms": e.LatencyMS, "http_code": 204, "reason": "ok", "target_id": "probe"})
 	m.addPoolCandidateLocked(e.Endpoint, e.LatencyMS, e.At, domain.CandidateVerified)
 	m.journalEvent("candidate_verified", map[string]any{"endpoint": e.Endpoint, "latency_ms": e.LatencyMS, "round": sr.round, "mode": string(sr.mode)})
@@ -1848,14 +2014,18 @@ func (m *Machine) onCandidateVerified(e EvCandidateVerified, effects *[]Effect) 
 		if len(sr.found) >= m.params.BootstrapTarget {
 			ranked := append([]domain.Candidate(nil), sr.found...)
 			sort.SliceStable(ranked, func(i, j int) bool {
+				left, right := m.qualityPenalty(ranked[i].Endpoint), m.qualityPenalty(ranked[j].Endpoint)
+				if left != right {
+					return left < right
+				}
 				if ranked[i].WLatencyMS != ranked[j].WLatencyMS {
 					return ranked[i].WLatencyMS < ranked[j].WLatencyMS
 				}
 				return ranked[i].VerifiedAt.After(ranked[j].VerifiedAt)
 			})
-			m.bootstrapOrder = nil
+			m.candidateOrder = nil
 			for _, c := range ranked {
-				m.bootstrapOrder = append(m.bootstrapOrder, c.Endpoint)
+				m.candidateOrder = append(m.candidateOrder, c.Endpoint)
 			}
 			m.bootstrapped = true
 			m.finishSearch("target_reached", false, effects)
@@ -1877,6 +2047,19 @@ func (m *Machine) onCandidateFailed(e EvCandidateFailed, effects *[]Effect) {
 	}
 	sr.inFlight = false
 	sr.current = ""
+	if e.Reason == "core_not_ready" {
+		m.finishSearch("core_not_ready", true, effects)
+		m.searchRetryAt = m.now.Add(m.params.ProbePeriod)
+		return
+	}
+	if e.Reason == "probe_v_unhealthy" {
+		m.recordQuality(e.Endpoint, true)
+		m.recordFailure(e.Endpoint, reasonVlessUnreachable, "v")
+		m.removePoolEndpoint(e.Endpoint, domain.CandidateQuarantined, reasonVlessUnreachable)
+		m.journalEvent("candidate_v_failed", map[string]any{"endpoint": e.Endpoint, "reason": e.Reason})
+		m.nextProbe(effects)
+		return
+	}
 	if e.Reason == "target_unavailable" {
 		// Probe targets/DNS unavailable: do not blame or quarantine the
 		// candidate; continue the search on the next candidate.
@@ -2035,6 +2218,7 @@ func (m *Machine) onCoreExit(e EvCoreExit) {
 	delete(m.vOps, domain.SlotB)
 	for _, s := range domain.Slots() {
 		sl := m.slots[s]
+		m.resetQuality(s)
 		if sl.V == domain.CheckOK || sl.V == domain.CheckUnknown {
 			sl.V = domain.CheckUnknown
 		}
@@ -2046,14 +2230,17 @@ func (m *Machine) onCoreExit(e EvCoreExit) {
 }
 
 func (m *Machine) applyVlessChange(links []domain.VLESSLink, effects *[]Effect) {
+	if m.search != nil && m.search.replaceSlot != "" {
+		m.finishSearch("vless_changed", true, effects)
+	}
 	m.vless = append([]domain.VLESSLink(nil), links...)
 	m.linkProbes = map[domain.SlotID]map[string]*linkRuntime{}
 	m.slotLink = map[domain.SlotID]string{}
 	m.vCursor = map[domain.SlotID]int{}
-	m.vSlowStreak = map[domain.SlotID]int{}
 	for _, s := range domain.Slots() {
 		sl := m.slots[s]
 		sl.V = domain.CheckUnknown
+		m.resetQuality(s)
 		sl.VFails = 0
 		if sl.State == domain.StateVerifyingV {
 			m.transition(sl, s, domain.StateWarpReady, "vless_changed")
@@ -2178,21 +2365,22 @@ func (m *Machine) reconcile(effects *[]Effect) {
 				m.beginSwitch(s, "", domain.DrainForced, "auto_promote", effects)
 			}
 		} else if limit := m.params.VMaxLatencyMS; limit > 0 && a.W == domain.CheckOK && a.V == domain.CheckOK && a.VLatencyMS > limit &&
-			m.vSlowStreak[activeID] >= m.params.FailThresholdV &&
-			m.now.Sub(m.lastQualitySwitch) >= m.params.VSwitchCooldown {
-			// Proactive quality switch: keep serving from the slow Active until the
-			// selector moves to a proven-healthy faster Standby, then drain it.
+			a.VSlowStreak >= m.params.FailThresholdV && m.now.Sub(a.VChecked) <= 2*m.params.ProbePeriod {
+			// A quality switch changes the selector while retaining both sessions.
 			for _, s := range domain.Slots() {
 				if s == activeID {
 					continue
 				}
 				cand := m.slots[s]
-				if cand.State == domain.StateStandby && cand.W == domain.CheckOK && cand.V == domain.CheckOK &&
-					cand.VLatencyMS > 0 && cand.VLatencyMS <= limit {
+				if m.ReserveReady(s) && cand.VLatencyMS > 0 && cand.VLatencyMS <= limit {
+					// A sustained regression on the new primary outweighs the cooldown.
+					if m.now.Sub(m.lastQualitySwitch) < m.params.VSwitchCooldown &&
+						(a.VSlowStreak <= m.params.FailThresholdV || cand.VFastStreak <= m.params.FailThresholdV ||
+							a.VLatencyMS < 2*cand.VLatencyMS) {
+						continue
+					}
 					m.beginSwitch(s, activeID, domain.DrainGraceful, "v_latency", effects)
 					m.lastQualitySwitch = m.now
-					m.vSlowStreak[s] = 0
-					m.vSlowStreak[activeID] = 0
 					break
 				}
 			}
@@ -2203,17 +2391,29 @@ func (m *Machine) reconcile(effects *[]Effect) {
 	if m.search != nil {
 		_, curActive := m.activeSlot()
 		activeStillHealthy := curActive != nil && curActive.W == domain.CheckOK && curActive.V == domain.CheckOK
-		if m.search.mode != domain.SearchBackground || activeStillHealthy {
+		if m.search.mode != domain.SearchBackground {
 			return
 		}
-		m.finishSearch("active_lost", true, effects)
+		if !activeStillHealthy {
+			m.finishSearch("active_lost", true, effects)
+		} else if m.search.replaceSlot != "" {
+			standby := m.slots[m.search.replaceSlot]
+			if m.canVerifyV() && standby.Generation == m.search.replaceGen && m.canServeReserve(m.search.replaceSlot) && m.slowReserve(m.search.replaceSlot) {
+				return
+			}
+			m.finishSearch("reserve_changed", true, effects)
+		} else if slot, standby := m.findStandbyHealthy(); standby != nil && m.slowReserve(slot) {
+			m.finishSearch("reserve_slow", true, effects)
+		} else {
+			return
+		}
 	}
 	if m.now.Before(m.searchRetryAt) {
 		return
 	}
 	activeID, active := m.activeSlot()
 	activeHealthy := active != nil && active.W == domain.CheckOK && active.V == domain.CheckOK
-	_, standby := m.findStandbyHealthy()
+	standbyID, standby := m.findStandbyHealthy()
 	standbyHealthy := standby != nil
 	otherBusy := false
 	for _, s := range domain.Slots() {
@@ -2241,6 +2441,10 @@ func (m *Machine) reconcile(effects *[]Effect) {
 		// reserve and no slot working on one, or if the pool has no backup lead
 		// while both service slots are healthy.
 		if !standbyHealthy && !otherBusy {
+			m.startSearch(domain.SearchBackground, effects)
+			return
+		}
+		if standbyHealthy && m.slowReserve(standbyID) && m.canVerifyV() {
 			m.startSearch(domain.SearchBackground, effects)
 			return
 		}
@@ -2302,14 +2506,14 @@ func (m *Machine) assignPool(effects *[]Effect) {
 		}
 		m.removePoolEndpoint(cand.Endpoint, domain.CandidatePromoted, "promoted")
 		// drop from bootstrap priority list
-		if len(m.bootstrapOrder) > 0 {
-			rest := m.bootstrapOrder[:0]
-			for _, ep := range m.bootstrapOrder {
+		if len(m.candidateOrder) > 0 {
+			rest := m.candidateOrder[:0]
+			for _, ep := range m.candidateOrder {
 				if ep != cand.Endpoint {
 					rest = append(rest, ep)
 				}
 			}
-			m.bootstrapOrder = rest
+			m.candidateOrder = rest
 		}
 		m.journalEvent("candidate_promoted", map[string]any{"endpoint": cand.Endpoint, "slot": string(s), "reason": "assign_to_slot"})
 		m.startOpen(s, cand.Endpoint, prof, effects)

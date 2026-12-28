@@ -54,6 +54,7 @@ type Settings struct {
 	VProbeTimeoutSeconds    int
 	VMaxLatencyMS           int
 	VSwitchCooldownSeconds  int
+	VReserveWindowSeconds   int
 	ProbeDialTimeoutSeconds int
 
 	WarpEndpointHost  string
@@ -201,6 +202,7 @@ func Save(s Settings) error {
 	wi("V_PROBE_TIMEOUT_SECONDS", s.VProbeTimeoutSeconds)
 	wi("V_MAX_LATENCY_MS", s.VMaxLatencyMS)
 	wi("V_SWITCH_COOLDOWN_SECONDS", s.VSwitchCooldownSeconds)
+	wi("V_RESERVE_WINDOW_SECONDS", s.VReserveWindowSeconds)
 	wi("PROBE_DIAL_TIMEOUT_SECONDS", s.ProbeDialTimeoutSeconds)
 	w("WARP_ENDPOINT_HOST", s.WarpEndpointHost)
 	w("WARP_ENDPOINT_PORTS", s.WarpEndpointPorts)
@@ -334,6 +336,10 @@ func setValue(s Settings, k, v string) Settings {
 	case "V_MAX_LATENCY_MS":
 		if atoi > 0 {
 			s.VMaxLatencyMS = atoi
+		}
+	case "V_RESERVE_WINDOW_SECONDS":
+		if atoi > 0 {
+			s.VReserveWindowSeconds = atoi
 		}
 	case "V_SWITCH_COOLDOWN_SECONDS":
 		if atoi > 0 {

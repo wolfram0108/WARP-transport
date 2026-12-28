@@ -34,11 +34,15 @@ func (o *Orchestrator) buildSnapshotLocked(now time.Time) Snapshot {
 		standbyHealthy := false
 		for _, s := range domain.Slots() {
 			sl := p.Slots[s]
-			if sl != nil && sl.State == domain.StateStandby && sl.W == domain.CheckOK && sl.V == domain.CheckOK && s != primarySlot {
+			if sl != nil && o.machine.ReserveReady(s) && s != primarySlot {
 				standbyHealthy = true
 			}
 		}
 		switch {
+		case primary != nil && primary.State == domain.StateActive && primary.W == domain.CheckOK && primary.V == domain.CheckOK &&
+			primary.VSlowStreak >= o.machine.Params().FailThresholdV:
+			tr.State = "degraded"
+			tr.Message = "Высокая задержка VLESS на основном канале"
 		case primary != nil && primary.State == domain.StateActive && primary.W == domain.CheckOK && primary.V == domain.CheckOK && standbyHealthy:
 			tr.State = "up"
 		case primary != nil && primary.State == domain.StateActive && primary.W == domain.CheckOK && primary.V == domain.CheckOK:
@@ -236,7 +240,7 @@ func (o *Orchestrator) channelInfo(slot domain.SlotID, sl *domain.Slot, pb domai
 		ci.State = "stopped"
 	case sl.State == domain.StateActive || sl.State == domain.StateActivating:
 		ci.State = "working"
-	case sl.State == domain.StateStandby:
+	case sl.State == domain.StateStandby && o.machine.Params().ReserveReady(sl, now):
 		ci.State = "ready"
 	case sl.State == domain.StateDraining || sl.State == domain.StateClosing:
 		ci.State = "down"

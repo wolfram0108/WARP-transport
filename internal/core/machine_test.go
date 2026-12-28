@@ -16,18 +16,18 @@ type harness struct {
 
 func testParams() Params {
 	return Params{
-		ProbePeriod:        10 * time.Second,
-		FailThresholdW:     2,
-		FailThresholdV:     2,
-		QuarantineBase:     30 * time.Second,
-		QuarantineMax:      3600 * time.Second,
-		CandidateTTL:       300 * time.Second,
-		BootstrapTarget:    3,
-		BootstrapDeadline:  180 * time.Second,
-		BackgroundBatch:    10,
-		CloseRetry:         2 * time.Second,
-		DrainTimeout:       15 * time.Second,
-		ProvisionRetry:     30 * time.Second,
+		ProbePeriod:       10 * time.Second,
+		FailThresholdW:    2,
+		FailThresholdV:    2,
+		QuarantineBase:    30 * time.Second,
+		QuarantineMax:     3600 * time.Second,
+		CandidateTTL:      300 * time.Second,
+		BootstrapTarget:   3,
+		BootstrapDeadline: 180 * time.Second,
+		BackgroundBatch:   10,
+		CloseRetry:        2 * time.Second,
+		DrainTimeout:      15 * time.Second,
+		ProvisionRetry:    30 * time.Second,
 	}
 }
 
@@ -37,7 +37,7 @@ func testProfile(role domain.ProfileRole, gen uint64) domain.Profile {
 		PrivateKey: "cHJpdmF0ZQ==", PeerPublicKey: "cGVlcg==",
 		Addresses: []string{"172.16.0.2/32", "2606:4700:110::2/128"},
 		Amnezia:   domain.AmneziaParams{Jc: 6, Jmin: 10, Jmax: 50, H1: 1, H2: 2, H3: 3, H4: 4},
-		MTU: 1280,
+		MTU:       1280,
 	}
 }
 
@@ -350,7 +350,7 @@ func TestSingleWFailureDoesNotClose(t *testing.T) {
 	if h.slot(domain.SlotA).State != domain.StateActive {
 		t.Fatalf("single failure must not change Active, got %s", h.slot(domain.SlotA).State)
 	}
-	if len(h.m.endpoints) != 0 {
+	if h.m.endpoints[h.slot(domain.SlotA).Endpoint].Quarantined(h.now) {
 		t.Fatalf("single failure must not quarantine")
 	}
 	if len(effectsOfType[EffectSelectSlot](fx)) != 0 {
@@ -463,7 +463,7 @@ func TestActiveFailureWithoutReserveClearsSelectorAndSearchesEmergency(t *testin
 	// Slot B has an in-flight open from bootstrap; fail it so no reserve exists.
 	// There is deliberately no pooled lead left to replace it immediately.
 	h.m.pool = nil
-	h.m.bootstrapOrder = nil
+	h.m.candidateOrder = nil
 	if opB, ok := h.m.openOps[domain.SlotB]; ok {
 		fxB := h.apply(EvSlotOpenFailed{At: h.at(time.Second), OpID: opB, Slot: domain.SlotB, Gen: h.slot(domain.SlotB).Generation, Reason: "no_reserve"})
 		for _, cf := range effectsOfType[EffectCloseSession](fxB) {
@@ -689,7 +689,7 @@ func TestRotationRollsBackToPreviousProfileOnFailure(t *testing.T) {
 	if closeB == nil {
 		t.Fatalf("rotation of Standby must close it for recreation, got %#v", fx)
 	}
-	if h.m.endpoints[epB] != nil {
+	if h.m.endpoints[epB].Quarantined(h.now) {
 		t.Fatalf("planned rotation must not quarantine endpoint")
 	}
 	fx = h.apply(EvSlotClosed{At: h.at(time.Second), OpID: closeB.OpID, Slot: domain.SlotB, Gen: closeB.Gen})
@@ -710,7 +710,7 @@ func TestRotationRollsBackToPreviousProfileOnFailure(t *testing.T) {
 	if h.m.Profile(domain.ProfileSlotB) == nil || h.m.Profile(domain.ProfileSlotB).Generation != 1 {
 		t.Fatalf("rollback must keep previous valid profile generation 1")
 	}
-	if h.m.endpoints[epB] != nil {
+	if h.m.endpoints[epB].Quarantined(h.now) {
 		t.Fatalf("failure of a candidate profile must not quarantine the endpoint")
 	}
 	if h.slot(domain.SlotB).State != domain.StateClosing {
@@ -744,7 +744,7 @@ func TestTargetUnavailableIsNotAnEndpointFailure(t *testing.T) {
 	if h.slot(domain.SlotA).WFails != 0 {
 		t.Fatalf("target failure must not count toward W threshold, got %d", h.slot(domain.SlotA).WFails)
 	}
-	if len(h.m.endpoints) != 0 {
+	if h.m.endpoints[h.slot(domain.SlotA).Endpoint].Quarantined(h.now) {
 		t.Fatalf("target failure must not quarantine endpoint")
 	}
 	if len(effectsOfType[EffectSelectSlot](fx)) != 0 {
@@ -1337,4 +1337,257 @@ func TestPartialProvisionFailureKeepsOldServiceProfiles(t *testing.T) {
 		t.Fatalf("Active slot must be probed with its old generation: vOps=%v cursor=%d canVerifyV=%v links=%d collected=%#v",
 			h.m.vOps[domain.SlotA], h.m.vCursor[domain.SlotA], h.m.canVerifyV(), len(h.m.vless), collected)
 	}
+}
+
+func (h *harness) observeV(slot domain.SlotID, ms int) []Effect {
+	h.t.Helper()
+	sl := h.slot(slot)
+	if h.m.vOps[slot] == 0 {
+		h.m.startV(slot, &h.buf)
+	}
+	reason := "ok"
+	if ms == 0 {
+		reason = reasonVlessUnreachable
+	}
+	return h.apply(EvVlessObserved{At: h.at(time.Second), Slot: slot, Gen: sl.Generation,
+		OpID: h.m.vOps[slot], LinkID: "l1", OK: ms > 0, LatencyMS: ms, Reason: reason})
+}
+
+func TestQualitySwitchRequiresFreshEvidenceAfterFailover(t *testing.T) {
+	h := setupActiveAndStandby(t)
+	h.m.params.VMaxLatencyMS = 1500
+	h.observeV(domain.SlotB, 4319)
+	h.observeV(domain.SlotB, 4943)
+	h.observeV(domain.SlotA, 0)
+	fx := h.observeV(domain.SlotA, 0)
+	sel := firstSelect(fx)
+	if sel == nil || sel.Slot != domain.SlotB {
+		t.Fatal("emergency must use the reachable reserve")
+	}
+	h.apply(EvSelectorApplied{At: h.at(time.Second), OpID: sel.OpID, Slot: sel.Slot, Gen: sel.Gen})
+	if h.slot(domain.SlotB).VSlowStreak != 0 {
+		t.Fatal("old reserve observations survived promotion")
+	}
+	a := h.slot(domain.SlotA)
+	a.State, a.W, a.V = domain.StateStandby, domain.CheckOK, domain.CheckOK
+	a.VFails = 0
+	h.m.resetQuality(domain.SlotA)
+	if firstSelect(h.observeV(domain.SlotA, 1102)) != nil || h.m.ReserveReady(domain.SlotA) {
+		t.Fatal("one good probe must not cause a reversal")
+	}
+	h.observeV(domain.SlotA, 300)
+	if !h.m.ReserveReady(domain.SlotA) {
+		t.Fatal("two fresh successes must qualify the reserve")
+	}
+	if firstSelect(h.observeV(domain.SlotB, 2200)) != nil {
+		t.Fatal("a single slow probe must not switch")
+	}
+	if firstSelect(h.observeV(domain.SlotB, 2100)) == nil {
+		t.Fatal("sustained degradation must choose the qualified reserve")
+	}
+}
+
+func TestSlowReservePreservedUntilCandidatePassesVless(t *testing.T) {
+	h := setupActiveAndStandby(t)
+	h.m.params.VMaxLatencyMS = 1500
+	for i := 0; i < 30; i++ {
+		h.observeV(domain.SlotB, 1705)
+		h.at(9 * time.Second)
+	}
+	fx := h.observeV(domain.SlotB, 1847)
+	plans := effectsOfType[EffectPlanCandidates](fx)
+	if len(plans) != 1 || firstSelect(fx) != nil {
+		t.Fatalf("expected background search, got %#v", fx)
+	}
+	plan := plans[0]
+	fx = h.apply(EvCandidatesPlanned{SearchID: plan.SearchID, Endpoints: []string{"ep4:1701", "ep5:1701"}})
+	probe := firstProbe(fx)
+	if probe == nil || !probe.VerifyV || probe.Checks != 3 {
+		t.Fatalf("missing VLESS verification: %#v", fx)
+	}
+	fx = h.apply(EvCandidateFailed{At: h.at(time.Second), SearchID: probe.SearchID, OpID: probe.OpID, Endpoint: probe.Endpoint, Reason: "probe_v_unhealthy"})
+	if h.slot(domain.SlotB).State != domain.StateStandby || len(effectsOfType[EffectCloseSession](fx)) != 0 {
+		t.Fatal("failed candidate must preserve the old reserve")
+	}
+	probe = firstProbe(fx)
+	fx = h.apply(EvCandidateVerified{At: h.at(time.Second), SearchID: probe.SearchID, OpID: probe.OpID, Endpoint: probe.Endpoint, LatencyMS: 125, VLatencyMS: 327})
+	closed := effectsOfType[EffectCloseSession](fx)
+	if len(closed) != 1 || closed[0].Slot != domain.SlotB || firstSelect(fx) != nil {
+		t.Fatalf("expected only the old reserve to close: %#v", fx)
+	}
+	fx = h.apply(EvSlotClosed{At: h.at(time.Second), OpID: closed[0].OpID, Slot: closed[0].Slot, Gen: closed[0].Gen})
+	if opened := firstOpen(fx, domain.SlotB); opened == nil || opened.Endpoint != probe.Endpoint {
+		t.Fatalf("verified replacement must be opened first: %#v", fx)
+	}
+}
+
+func TestEndpointHistorySurvivesSuccessfulProbe(t *testing.T) {
+	h := setupActiveAndStandby(t)
+	h.m.params.VMaxLatencyMS = 1500
+	h.observeV(domain.SlotB, 2000)
+	h.observeV(domain.SlotB, 300)
+	rec := h.m.Persisted().Endpoints[h.slot(domain.SlotB).Endpoint]
+	if rec == nil || rec.VBad != 1 || rec.VChecks != 3 || rec.Quarantined(h.now) {
+		t.Fatalf("unexpected history: %#v", rec)
+	}
+}
+
+func TestConsecutiveSlowProbesIncludeDialDuration(t *testing.T) {
+	h := setupActiveAndStandby(t)
+	h.m.params.ProbePeriod = 3 * time.Second
+	h.m.params.VProbeTimeout = 6 * time.Second
+	h.m.params.VMaxLatencyMS = 1500
+	h.observeV(domain.SlotB, 5671)
+	h.at(7 * time.Second)
+	h.observeV(domain.SlotB, 4958)
+	if h.slot(domain.SlotB).VSlowStreak != 2 || h.m.search != nil {
+		t.Fatal("two slow responses count as degradation but must not replace a reserve")
+	}
+}
+
+func TestCooldownAllowsConfirmedRegressionOnNewPrimary(t *testing.T) {
+	h := setupActiveAndStandby(t)
+	h.m.params.VMaxLatencyMS = 1500
+	h.m.params.VSwitchCooldown = 120 * time.Second
+	h.m.lastQualitySwitch = h.now
+	for i, ms := range []int{1737, 2373, 2702} {
+		h.observeV(domain.SlotB, []int{268, 342, 247}[i])
+		fx := h.observeV(domain.SlotA, ms)
+		sel := firstSelect(fx)
+		if i < 2 && sel != nil {
+			t.Fatal("cooldown must suppress an early reversal")
+		}
+		if i == 2 && (sel == nil || sel.Slot != domain.SlotB) {
+			t.Fatal("three slow observations and a consistently fast reserve must override cooldown")
+		}
+	}
+}
+
+func TestQualitySwitchKeepsBothSessions(t *testing.T) {
+	h := setupActiveAndStandby(t)
+	h.m.params.VMaxLatencyMS = 1500
+	h.m.params.VSwitchCooldown = 120 * time.Second
+	a := h.slot(domain.SlotA)
+	b := h.slot(domain.SlotB)
+	epA, epB, genA, genB := a.Endpoint, b.Endpoint, a.Generation, b.Generation
+	for i := 0; i < 4; i++ {
+		from, to := domain.SlotA, domain.SlotB
+		if i%2 == 1 {
+			from, to = to, from
+		}
+		h.at(2 * time.Minute)
+		h.observeV(to, 320)
+		h.observeV(to, 315)
+		h.observeV(from, 1705)
+		fx := h.observeV(from, 1950)
+		sel := firstSelect(fx)
+		if sel == nil || sel.Slot != to {
+			t.Fatalf("expected quality switch to %s, got %#v", to, fx)
+		}
+		fx = h.apply(EvSelectorApplied{At: h.at(time.Second), OpID: sel.OpID, Slot: to, Gen: sel.Gen})
+		if h.slot(to).State != domain.StateActive || h.slot(from).State != domain.StateStandby ||
+			h.slot(from).Role != domain.RoleReserve || len(effectsOfType[EffectDrain](fx)) != 0 ||
+			len(effectsOfType[EffectCloseSession](fx)) != 0 {
+			t.Fatalf("expected a role change without session teardown: %#v", fx)
+		}
+		if a.Endpoint != epA || b.Endpoint != epB || a.Generation != genA || b.Generation != genB {
+			t.Fatal("quality switch changed an endpoint or its generation")
+		}
+		if h.m.ReserveReady(from) {
+			t.Fatal("demoted channel must establish fresh quality evidence")
+		}
+	}
+}
+
+func TestReserveReplacementUsesElapsedTime(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		fastIntervals int
+		wantSearch    bool
+	}{
+		{"four minutes slow", 6, true},
+		{"less than four minutes slow", 7, false},
+		{"brief slowdown", 25, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := setupActiveAndStandby(t)
+			h.m.params.VMaxLatencyMS = 1500
+			h.m.resetQuality(domain.SlotB)
+			for i := 0; i <= 30; i++ {
+				delay := 2500
+				if i < tc.fastIntervals {
+					delay = 300
+				}
+				h.observeV(domain.SlotB, delay)
+				if i < 30 && h.m.search != nil {
+					t.Fatal("premature replacement before the full observation window")
+				}
+				h.at(9 * time.Second)
+			}
+			if (h.m.search != nil) != tc.wantSearch {
+				t.Fatalf("search=%v, want %v", h.m.search, tc.wantSearch)
+			}
+			if tc.wantSearch {
+				id := h.m.search.id
+				probe := firstProbe(h.apply(EvCandidatesPlanned{SearchID: id, Endpoints: []string{"ep4:1701"}}))
+				fx := h.observeV(domain.SlotB, 300)
+				if h.m.search != nil || len(effectsOfType[EffectCancelSearch](fx)) != 1 {
+					t.Fatal("a recovered reserve must cancel its replacement")
+				}
+				fx = h.apply(EvCandidateVerified{At: h.at(time.Second), SearchID: id, OpID: probe.OpID, Endpoint: probe.Endpoint, VLatencyMS: 320})
+				if len(effectsOfType[EffectCloseSession](fx)) != 0 {
+					t.Fatal("a late candidate must not replace a recovered reserve")
+				}
+			}
+		})
+	}
+}
+
+func TestReserveFailureDoesNotWaitForQualityWindow(t *testing.T) {
+	h := setupActiveAndStandby(t)
+	h.m.params.VMaxLatencyMS = 1500
+	h.observeV(domain.SlotB, 0)
+	fx := h.observeV(domain.SlotB, 0)
+	if closeEffectFor(fx, domain.SlotB) == nil || !h.m.endpoints[h.slot(domain.SlotB).Endpoint].Quarantined(h.now) {
+		t.Fatal("confirmed failure must close the reserve immediately")
+	}
+}
+
+func TestIntermittentLatencyPreservesEndpointsForHours(t *testing.T) {
+	h := setupActiveAndStandby(t)
+	h.m.params.VMaxLatencyMS = 1500
+	h.m.params.VSwitchCooldown = 120 * time.Second
+	h.m.params.ProbePeriod = 3 * time.Second
+	h.m.params.VProbeTimeout = 6 * time.Second
+	a, b := h.slot(domain.SlotA), h.slot(domain.SlotB)
+	epA, epB, genA, genB := a.Endpoint, b.Endpoint, a.Generation, b.Generation
+	start := h.now
+	switches := 0
+	for h.now.Sub(start) < 3*time.Hour {
+		phase := int(h.now.Sub(start) / (3 * time.Minute))
+		slow := domain.SlotA
+		if phase%2 == 1 {
+			slow = domain.SlotB
+		}
+		for _, slot := range domain.Slots() {
+			delay := 320
+			if slot == slow && h.now.Sub(start)%(3*time.Minute) < time.Minute {
+				delay = 2100
+			}
+			fx := h.observeV(slot, delay)
+			if sel := firstSelect(fx); sel != nil {
+				switches++
+				fx = h.apply(EvSelectorApplied{At: h.at(time.Second), OpID: sel.OpID, Slot: sel.Slot, Gen: sel.Gen})
+			}
+			if len(effectsOfType[EffectCloseSession](fx)) > 0 || len(effectsOfType[EffectDrain](fx)) > 0 {
+				t.Fatalf("unexpected teardown after %s", h.now.Sub(start))
+			}
+		}
+		h.at(2 * time.Second)
+		h.take()
+	}
+	if switches == 0 || a.Endpoint != epA || b.Endpoint != epB || a.Generation != genA || b.Generation != genB {
+		t.Fatalf("switches=%d, endpoints=%s/%s, generations=%d/%d", switches, a.Endpoint, b.Endpoint, a.Generation, b.Generation)
+	}
+	t.Logf("elapsed=%s, switches=%d, both generations retained", h.now.Sub(start), switches)
 }

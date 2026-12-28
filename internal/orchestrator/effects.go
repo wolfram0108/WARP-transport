@@ -225,6 +225,7 @@ func (o *Orchestrator) cancelProbe(searchID string) {
 func (o *Orchestrator) startProbe(ctx context.Context, e core.EffectProbeCandidate) {
 	o.mu.Lock()
 	profile := o.machine.Profile(domain.ProfileProbe)
+	links := o.machine.Vless()
 	o.mu.Unlock()
 	if profile == nil {
 		o.post(core.EvCandidateFailed{OpID: e.OpID, SearchID: e.SearchID, Endpoint: e.Endpoint, Reason: "no_probe_profile", At: time.Now().UTC()})
@@ -251,12 +252,32 @@ func (o *Orchestrator) startProbe(ctx context.Context, e core.EffectProbeCandida
 			o.probeMu.Unlock()
 			cancel()
 		}()
-		res := o.worker.Probe(pctx, e.OpID, e.Endpoint, *profile)
+		var verifyV func(context.Context) (int, string)
+		if e.VerifyV {
+			verifyV = func(ctx context.Context) (int, string) {
+				if !o.engine.Running() {
+					return 0, "core_not_ready"
+				}
+				s := o.getSettings()
+				delay := o.engine.Client.ProbeCandidate(ctx, len(links), s.ProbeHealthURL, s.VProbeTimeoutSeconds*1000, e.Checks, e.LimitMS)
+				if delay > 0 {
+					return delay, ""
+				}
+				if !o.engine.Running() {
+					return 0, "core_not_ready"
+				}
+				return 0, "probe_v_unhealthy"
+			}
+		}
+		o.cfgMu.RLock()
+		worker := o.worker
+		o.cfgMu.RUnlock()
+		res := worker.Probe(pctx, e.OpID, e.Endpoint, *profile, verifyV)
 		if pctx.Err() != nil {
 			return // cancelled search: the core has already discarded this run
 		}
-		if res.W.OK {
-			o.post(core.EvCandidateVerified{OpID: e.OpID, SearchID: e.SearchID, Endpoint: e.Endpoint, LatencyMS: res.W.LatencyMS, At: time.Now().UTC()})
+		if res.W.OK && (verifyV == nil || res.VLatencyMS > 0) {
+			o.post(core.EvCandidateVerified{VLatencyMS: res.VLatencyMS, OpID: e.OpID, SearchID: e.SearchID, Endpoint: e.Endpoint, LatencyMS: res.W.LatencyMS, At: time.Now().UTC()})
 			return
 		}
 		reason := res.Reason

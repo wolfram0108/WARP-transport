@@ -1,6 +1,6 @@
 // Package discovery is the single sequential lightweight search worker. It
 // owns only the temporary wtprobe1 interface for the duration of one candidate
-// check; it never touches service slots and never uses VLESS.
+// check; it never touches service slots.
 package discovery
 
 import (
@@ -18,6 +18,7 @@ import (
 
 // ProbeResult is the sanitized result of one candidate check.
 type ProbeResult struct {
+	VLatencyMS int
 	W          wprobe.Result
 	OpenFailed bool
 	Reason     string
@@ -38,7 +39,7 @@ func NewWorker(k *kernelnet.Adapter, s settings.Settings) *Worker {
 
 // Probe opens wtprobe1 with the probe profile, checks real HTTP data through
 // the marked socket and always removes the temporary interface afterwards.
-func (w *Worker) Probe(ctx context.Context, opID uint64, endpoint string, profile domain.Profile) ProbeResult {
+func (w *Worker) Probe(ctx context.Context, opID uint64, endpoint string, profile domain.Profile, verifyV func(context.Context) (int, string)) ProbeResult {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	sel := ctx.Err()
@@ -71,5 +72,9 @@ func (w *Worker) Probe(ctx context.Context, opID uint64, endpoint string, profil
 		targets = []string{w.settings.ProbeHealthURL}
 	}
 	res := wprobe.CheckTargets(ctx, domain.ProbeFWMark, targets, timeout, dial)
-	return ProbeResult{W: res, Reason: res.Reason}
+	result := ProbeResult{W: res, Reason: res.Reason}
+	if res.OK && verifyV != nil {
+		result.VLatencyMS, result.Reason = verifyV(ctx)
+	}
+	return result
 }

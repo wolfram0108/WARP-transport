@@ -14,10 +14,10 @@ import (
 )
 
 type probeRunner struct {
-	dir     string
-	ifaces  map[string]bool
-	rules   map[string]bool
-	routes  map[string]bool
+	dir      string
+	ifaces   map[string]bool
+	rules    map[string]bool
+	routes   map[string]bool
 	commands []string
 }
 
@@ -103,11 +103,11 @@ func probeProfile() domain.Profile {
 func TestProbeFailureAlwaysRemovesProbeInterface(t *testing.T) {
 	a, fk := probeAdapter(t)
 	w := NewWorker(a, settings.Settings{
-		ProbeTargets:             []string{"http://127.0.0.1:1/"},
-		ProbeTimeoutSeconds:      1,
-		ProbeDialTimeoutSeconds:  1,
+		ProbeTargets:            []string{"http://127.0.0.1:1/"},
+		ProbeTimeoutSeconds:     1,
+		ProbeDialTimeoutSeconds: 1,
 	})
-	res := w.Probe(context.Background(), 11, "162.159.192.1:2408", probeProfile())
+	res := w.Probe(context.Background(), 11, "162.159.192.1:2408", probeProfile(), nil)
 	if res.OpenFailed {
 		t.Fatalf("probe interface open must succeed: %+v", res)
 	}
@@ -137,7 +137,7 @@ func TestProbeCanceledContextDoesNoKernelWork(t *testing.T) {
 	w := NewWorker(a, settings.Settings{ProbeTargets: []string{"http://127.0.0.1:1/"}})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	res := w.Probe(ctx, 12, "162.159.192.1:2408", probeProfile())
+	res := w.Probe(ctx, 12, "162.159.192.1:2408", probeProfile(), nil)
 	if res.Reason != "canceled" || res.W.OK {
 		t.Fatalf("canceled probe must report canceled, got %+v", res)
 	}

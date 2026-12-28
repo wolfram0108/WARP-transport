@@ -9,14 +9,14 @@ const SchemaVersion = 1
 
 // Fixed filesystem locations of the product (not tuning parameters).
 const (
-	EtcDir   = "/etc/warp-transport"
-	RunDir   = "/var/run/warp-transport"
-	StateFile = "/etc/warp-transport/state-v1.json"
-	ProfilesFile = "/etc/warp-transport/profiles-v1.json"
-	EventsFile = "/var/run/warp-transport/events.ndjson"
-	OwnershipFile = "/var/run/warp-transport/ownership.json"
+	EtcDir         = "/etc/warp-transport"
+	RunDir         = "/var/run/warp-transport"
+	StateFile      = "/etc/warp-transport/state-v1.json"
+	ProfilesFile   = "/etc/warp-transport/profiles-v1.json"
+	EventsFile     = "/var/run/warp-transport/events.ndjson"
+	OwnershipFile  = "/var/run/warp-transport/ownership.json"
 	MeowConfigFile = "/var/run/warp-transport/meow.yaml"
-	MeowPIDFile = "/var/run/warp-transport/meow.pid"
+	MeowPIDFile    = "/var/run/warp-transport/meow.pid"
 )
 
 // SlotID identifies one of the two service slots.
@@ -73,11 +73,11 @@ func (s SlotID) ProfileRole() ProfileRole {
 
 // Probe namespace: the single temporary discovery interface.
 const (
-	ProbeIface   = "wtprobe1"
-	ProbeFWMark  = 0x51c
-	ProbeTable   = 5183
+	ProbeIface    = "wtprobe1"
+	ProbeFWMark   = 0x51c
+	ProbeTable    = 5183
 	ProbeRulePref = 122
-	ProbeRole    = ProfileProbe
+	ProbeRole     = ProfileProbe
 )
 
 // ProfileRole is one of the three independent WARP profile identities.
@@ -145,8 +145,8 @@ const (
 type SearchMode string
 
 const (
-	SearchBootstrap SearchMode = "bootstrap"
-	SearchEmergency SearchMode = "emergency"
+	SearchBootstrap  SearchMode = "bootstrap"
+	SearchEmergency  SearchMode = "emergency"
 	SearchBackground SearchMode = "background"
 )
 
@@ -154,11 +154,11 @@ const (
 type CandidateState string
 
 const (
-	CandidateVerified   CandidateState = "Verified"
-	CandidateStale      CandidateState = "Stale"
-	CandidatePromoted   CandidateState = "Promoted"
+	CandidateVerified    CandidateState = "Verified"
+	CandidateStale       CandidateState = "Stale"
+	CandidatePromoted    CandidateState = "Promoted"
 	CandidateQuarantined CandidateState = "Quarantined"
-	CandidateEvicted    CandidateState = "Evicted"
+	CandidateEvicted     CandidateState = "Evicted"
 )
 
 // DrainMode selects graceful or forced connection draining.
@@ -183,19 +183,19 @@ type AmneziaParams struct {
 
 // Profile is an immutable WARP identity bound to exactly one role.
 type Profile struct {
-	Role           ProfileRole   `json:"role"`
-	Generation     uint64        `json:"generation"`
-	SchemaVersion  int           `json:"schema_version"`
-	PrivateKey     string        `json:"private_key"`
-	PublicKey      string        `json:"public_key,omitempty"`
-	PeerPublicKey  string        `json:"peer_public_key"`
-	Addresses      []string      `json:"addresses"`
-	Amnezia        AmneziaParams `json:"amnezia"`
-	MTU            int           `json:"mtu"`
-	EndpointHint   string        `json:"endpoint_hint,omitempty"`
-	IssuedAt       time.Time     `json:"issued_at"`
-	ExpiresAt      time.Time     `json:"expires_at,omitempty"`
-	ConfigVersion  uint64        `json:"config_version"`
+	Role          ProfileRole   `json:"role"`
+	Generation    uint64        `json:"generation"`
+	SchemaVersion int           `json:"schema_version"`
+	PrivateKey    string        `json:"private_key"`
+	PublicKey     string        `json:"public_key,omitempty"`
+	PeerPublicKey string        `json:"peer_public_key"`
+	Addresses     []string      `json:"addresses"`
+	Amnezia       AmneziaParams `json:"amnezia"`
+	MTU           int           `json:"mtu"`
+	EndpointHint  string        `json:"endpoint_hint,omitempty"`
+	IssuedAt      time.Time     `json:"issued_at"`
+	ExpiresAt     time.Time     `json:"expires_at,omitempty"`
+	ConfigVersion uint64        `json:"config_version"`
 }
 
 // VLESSLink is one configured VLESS entry. URL is a secret and is never logged.
@@ -206,23 +206,26 @@ type VLESSLink struct {
 
 // Slot is the persisted/observable state of one service slot.
 type Slot struct {
-	State            SessionState `json:"state"`
-	Generation       uint64       `json:"generation,omitempty"`
-	Endpoint         string       `json:"endpoint,omitempty"`
-	Role             Role         `json:"role,omitempty"`
-	ProfileGeneration uint64      `json:"profile_generation,omitempty"`
-	W                CheckStatus  `json:"w"`
-	V                CheckStatus  `json:"v"`
-	WFails           int          `json:"w_fails,omitempty"`
-	VFails           int          `json:"v_fails,omitempty"`
-	WLatencyMS       int          `json:"w_latency_ms,omitempty"`
-	VLatencyMS       int          `json:"v_latency_ms,omitempty"`
-	HTTPStatus       int          `json:"http_status,omitempty"`
-	WReason          string       `json:"w_reason,omitempty"`
-	VReason          string       `json:"v_reason,omitempty"`
-	LastChecked      time.Time    `json:"last_checked,omitempty"`
-	Since            time.Time    `json:"since,omitempty"`
-	LastError        string       `json:"last_error,omitempty"`
+	VFastStreak       int          `json:"-"`
+	VSlowStreak       int          `json:"-"`
+	VChecked          time.Time    `json:"-"`
+	State             SessionState `json:"state"`
+	Generation        uint64       `json:"generation,omitempty"`
+	Endpoint          string       `json:"endpoint,omitempty"`
+	Role              Role         `json:"role,omitempty"`
+	ProfileGeneration uint64       `json:"profile_generation,omitempty"`
+	W                 CheckStatus  `json:"w"`
+	V                 CheckStatus  `json:"v"`
+	WFails            int          `json:"w_fails,omitempty"`
+	VFails            int          `json:"v_fails,omitempty"`
+	WLatencyMS        int          `json:"w_latency_ms,omitempty"`
+	VLatencyMS        int          `json:"v_latency_ms,omitempty"`
+	HTTPStatus        int          `json:"http_status,omitempty"`
+	WReason           string       `json:"w_reason,omitempty"`
+	VReason           string       `json:"v_reason,omitempty"`
+	LastChecked       time.Time    `json:"last_checked,omitempty"`
+	Since             time.Time    `json:"since,omitempty"`
+	LastError         string       `json:"last_error,omitempty"`
 }
 
 // Candidate is a W-verified lead in the CandidatePool. It is never a ready
@@ -237,6 +240,9 @@ type Candidate struct {
 
 // EndpointRecord keeps failure counters and quarantine for one endpoint.
 type EndpointRecord struct {
+	VChecks          int       `json:"v_checks,omitempty"`
+	VBad             int       `json:"v_bad,omitempty"`
+	VLastChecked     time.Time `json:"v_last_checked,omitempty"`
 	WFails           int       `json:"w_fails,omitempty"`
 	VFails           int       `json:"v_fails,omitempty"`
 	QuarantinedUntil time.Time `json:"quarantined_until,omitempty"`
@@ -246,19 +252,19 @@ type EndpointRecord struct {
 
 // SearchRun is one active search cycle owned by the orchestrator.
 type SearchRun struct {
-	ID          string          `json:"id"`
-	Mode        SearchMode      `json:"mode"`
-	Round       int             `json:"round"`
-	Done        int             `json:"done"`
-	Total       int             `json:"total"`
-	Current     string          `json:"current,omitempty"`
-	Queue       []string        `json:"-"`
-	Found       []Candidate     `json:"-"`
-	InFlight    bool            `json:"-"`
-	StartedAt   time.Time       `json:"started_at"`
-	Deadline    time.Time       `json:"deadline,omitempty"`
-	Note        string          `json:"note,omitempty"`
-	Error       string          `json:"error,omitempty"`
+	ID        string      `json:"id"`
+	Mode      SearchMode  `json:"mode"`
+	Round     int         `json:"round"`
+	Done      int         `json:"done"`
+	Total     int         `json:"total"`
+	Current   string      `json:"current,omitempty"`
+	Queue     []string    `json:"-"`
+	Found     []Candidate `json:"-"`
+	InFlight  bool        `json:"-"`
+	StartedAt time.Time   `json:"started_at"`
+	Deadline  time.Time   `json:"deadline,omitempty"`
+	Note      string      `json:"note,omitempty"`
+	Error     string      `json:"error,omitempty"`
 }
 
 // Quarantined reports whether the endpoint is quarantined at time t.
@@ -269,10 +275,10 @@ func (r *EndpointRecord) Quarantined(t time.Time) bool {
 // ProfileBundle is the persisted set of per-role immutable profiles. For each
 // role it keeps at most one current valid profile and one pending candidate.
 type ProfileBundle struct {
-	SchemaVersion int                        `json:"schema_version"`
-	Current       map[ProfileRole]*Profile   `json:"current,omitempty"`
-	Pending       map[ProfileRole]*Profile   `json:"pending,omitempty"`
-	Retired       map[ProfileRole][]Profile  `json:"retired,omitempty"`
+	SchemaVersion int                       `json:"schema_version"`
+	Current       map[ProfileRole]*Profile  `json:"current,omitempty"`
+	Pending       map[ProfileRole]*Profile  `json:"pending,omitempty"`
+	Retired       map[ProfileRole][]Profile `json:"retired,omitempty"`
 }
 
 // NextProfileGeneration returns the next generation number for a role.

@@ -40,7 +40,8 @@ func TestRenderYAMLMinimalContract(t *testing.T) {
 			t.Fatalf("yaml missing %q:\n%s", want, text)
 		}
 	}
-	if strings.Count(text, "routing-mark:") != 2 {
+	if strings.Count(text, "routing-mark:") != 3 || !strings.Contains(text, "routing-mark: 1308") ||
+		!strings.Contains(text, "name: \"probe-0\"") || strings.Contains(text, "- \"probe-0\"") {
 		t.Fatalf("expected exactly two per-node routing marks")
 	}
 	if _, err := RenderYAML(nil, 10810, "127.0.0.1:19090"); err == nil {
@@ -71,8 +72,8 @@ func TestRenderPanelTLSLinks(t *testing.T) {
 			t.Fatalf("yaml missing %q:\n%s", want, text)
 		}
 	}
-	if strings.Count(text, "skip-cert-verify: true") != 4 {
-		t.Fatalf("expected both slots to skip cert verification for both TLS links:\n%s", text)
+	if strings.Count(text, "skip-cert-verify: true") != 6 {
+		t.Fatalf("expected both slots and the probe to skip cert verification for both TLS links:\n%s", text)
 	}
 	if !strings.Contains(text, "port: 24453") {
 		t.Fatalf("plain VLESS link missing:\n%s", text)
@@ -93,7 +94,9 @@ func TestClientSelectDelayConnections(t *testing.T) {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		var body struct{ Name string `json:"name"` }
+		var body struct {
+			Name string `json:"name"`
+		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		mu.Lock()
 		selected = body.Name
@@ -358,5 +361,24 @@ func TestRenderYAMLMultipleLinksAndSlotTags(t *testing.T) {
 	}
 	if got := ConnectionsForSlot(conns, domain.SlotA); len(got) != 2 {
 		t.Fatalf("slot a must match both link tags, got %#v", got)
+	}
+}
+
+func TestCandidateChecksUseOneLinkAndStopOnSlowSample(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/proxies/probe-0/delay", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"delay":1705}`))
+	})
+	mux.HandleFunc("/proxies/probe-1/delay", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"delay":320}`))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	client := NewClient(server.URL)
+	if got := client.ProbeCandidate(context.Background(), 1, "http://example.org/", 1000, 3, 1500); got != 0 {
+		t.Fatalf("slow candidate accepted: %d", got)
+	}
+	if got := client.ProbeCandidate(context.Background(), 2, "http://example.org/", 1000, 3, 1500); got != 320 {
+		t.Fatalf("working alternative rejected: %d", got)
 	}
 }

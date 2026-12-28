@@ -123,7 +123,7 @@ func resolveConfiguredEndpoints(ctx context.Context, s settings.Settings) []stri
 	}
 	rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	ips, err := netresolve.New(3 * time.Second).LookupIPv4(rctx, host)
+	ips, err := netresolve.New(3*time.Second).LookupIPv4(rctx, host)
 	if err != nil {
 		return nil
 	}
@@ -189,6 +189,7 @@ func paramsFromSettings(s settings.Settings) core.Params {
 	sec := func(n int) time.Duration { return time.Duration(n) * time.Second }
 	return core.Params{
 		ProbePeriod:       sec(s.CheckIntervalSeconds),
+		VProbeTimeout:     sec(s.VProbeTimeoutSeconds),
 		FailThresholdW:    s.FailThreshold,
 		FailThresholdV:    fv,
 		QuarantineBase:    sec(s.QuarantineBaseSeconds),
@@ -203,5 +204,6 @@ func paramsFromSettings(s settings.Settings) core.Params {
 		ProvisionRefresh:  sec(s.ProvisionRefreshSeconds),
 		VMaxLatencyMS:     s.VMaxLatencyMS,
 		VSwitchCooldown:   sec(s.VSwitchCooldownSeconds),
+		VReserveWindow:    sec(s.VReserveWindowSeconds),
 	}
 }

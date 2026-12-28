@@ -96,6 +96,29 @@ func (c *Client) Delay(ctx context.Context, tag, targetURL string, timeoutMS int
 	return out.Delay, true, "ok", wall
 }
 
+// ProbeCandidate requires a complete run on one link. A fast sample from
+// another link cannot hide a failure in the middle of the run.
+func (c *Client) ProbeCandidate(ctx context.Context, links int, target string, timeoutMS, checks, limitMS int) int {
+	for i := 0; i < links; i++ {
+		maxDelay := 0
+		for n := 0; n < checks; n++ {
+			if ctx.Err() != nil {
+				return 0
+			}
+			delay, ok, _, _ := c.Delay(ctx, ProbeTag(i), target, timeoutMS)
+			if !ok || delay > limitMS {
+				maxDelay = 0
+				break
+			}
+			maxDelay = max(maxDelay, delay)
+		}
+		if maxDelay > 0 {
+			return maxDelay
+		}
+	}
+	return 0
+}
+
 // Connection is one active connection entry from GET /connections.
 type Connection struct {
 	ID     string   `json:"id"`

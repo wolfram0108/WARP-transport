@@ -10,6 +10,7 @@ import (
 // supplied from configuration; none is a hidden constant in transition logic.
 type Params struct {
 	ProbePeriod       time.Duration
+	VProbeTimeout     time.Duration
 	FailThresholdW    int
 	FailThresholdV    int
 	QuarantineBase    time.Duration
@@ -24,11 +25,18 @@ type Params struct {
 	ProvisionRefresh  time.Duration
 	VMaxLatencyMS     int
 	VSwitchCooldown   time.Duration
+	VReserveWindow    time.Duration
 }
 
 func (p Params) withDefaults() Params {
 	if p.ProbePeriod <= 0 {
 		p.ProbePeriod = time.Second
+	}
+	if p.VProbeTimeout <= 0 {
+		p.VProbeTimeout = p.ProbePeriod
+	}
+	if p.VReserveWindow <= 0 {
+		p.VReserveWindow = 5 * time.Minute
 	}
 	if p.FailThresholdW <= 0 {
 		p.FailThresholdW = 1
@@ -208,11 +216,12 @@ type EvCandidatesPlanned struct {
 	Exhausted bool
 }
 type EvCandidateVerified struct {
-	OpID      uint64
-	SearchID  string
-	Endpoint  string
-	LatencyMS int
-	At        time.Time
+	VLatencyMS int
+	OpID       uint64
+	SearchID   string
+	Endpoint   string
+	LatencyMS  int
+	At         time.Time
 }
 type EvCandidateFailed struct {
 	OpID     uint64
@@ -293,6 +302,9 @@ type EffectPlanCandidates struct {
 	Tried       []string
 }
 type EffectProbeCandidate struct {
+	VerifyV  bool
+	Checks   int
+	LimitMS  int
 	OpID     uint64
 	SearchID string
 	Mode     domain.SearchMode

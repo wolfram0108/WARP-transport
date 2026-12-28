@@ -89,7 +89,8 @@ func TestChannelPresentationStates(t *testing.T) {
 	if reserveSlot != domain.SlotB || reserve == nil || reserve.State != domain.StateStandby {
 		t.Fatalf("Standby must be reserve: %v %#v", reserveSlot, reserve)
 	}
-	o := &Orchestrator{}
+	m := core.NewMachine(core.Params{}, core.Seed{}, domain.ProfileBundle{}, now)
+	o := &Orchestrator{machine: m}
 	pb := domain.ProfileBundle{Current: map[domain.ProfileRole]*domain.Profile{
 		domain.ProfileSlotA: {Role: domain.ProfileSlotA, Generation: 1, IssuedAt: now.Add(-time.Hour), ExpiresAt: now.Add(time.Hour)},
 	}}

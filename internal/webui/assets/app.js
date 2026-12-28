@@ -1153,7 +1153,7 @@
       let rStatus = t('common.dash');
       let rSub = t('stat.noReserve');
       if (r) {
-        rStatus = isRunning ? t('channel.status.ready') : t('channel.status.stopped');
+        rStatus = isRunning ? t(channelStatusKey(r.state)) : t('channel.status.stopped');
         rSub = isRunning && r.latency_ms != null ? t('stat.nowLatency', { value: fmtInt(r.latency_ms) }) : (isRunning ? t('common.dash') : t('stat.stoppedSub'));
       } else if (w.searching) {
         rSub = t('stat.searching');
