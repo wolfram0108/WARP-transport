@@ -1279,3 +1279,62 @@ func TestStopDrainsActiveGracefullyAndClosesBothSlots(t *testing.T) {
 		t.Fatalf("ticks after stop must emit no effects, got %#v", fx)
 	}
 }
+
+func TestPartialProvisionFailureKeepsOldServiceProfiles(t *testing.T) {
+	h := setupActiveAndStandby(t)
+	// Arm and trigger the scheduled refresh for all three roles.
+	h.tick(time.Second)
+	at, _, _ := h.m.RefreshState()
+	if at.IsZero() {
+		t.Fatalf("refresh schedule was not armed")
+	}
+	var collected []Effect
+	collected = append(collected, h.tick(at.Sub(h.now)-time.Second)...)
+	fx := h.tick(2 * time.Second)
+	collected = append(collected, fx...)
+	provs := effectsOfType[EffectProvisionProfile](fx)
+	if len(provs) != 3 {
+		t.Fatalf("scheduled refresh must provision all three roles, got %#v", provs)
+	}
+	byRole := map[domain.ProfileRole]EffectProvisionProfile{}
+	for _, p := range provs {
+		byRole[p.Role] = p
+	}
+	// Probe succeeds and is replaced immediately; it is not a service profile.
+	probe := byRole[domain.ProfileProbe]
+	probeProfile := testProfile(domain.ProfileProbe, 9)
+	collected = append(collected, h.apply(EvProvisionResult{At: h.at(time.Second), OpID: probe.OpID, Role: probe.Role, OK: true, StrategyID: "alternate-zero-trust-443", Profile: &probeProfile})...)
+	if got := h.m.profiles[domain.ProfileProbe]; got == nil || got.Generation != 9 {
+		t.Fatalf("probe profile must be replaced after success, got %#v", got)
+	}
+	// Both service-role registrations fail.
+	for _, role := range []domain.ProfileRole{domain.ProfileSlotA, domain.ProfileSlotB} {
+		p := byRole[role]
+		collected = append(collected, h.apply(EvProvisionResult{At: h.at(time.Second), OpID: p.OpID, Role: p.Role, OK: false, Err: "control_plane_unavailable"})...)
+	}
+	_, _, rerr := h.m.RefreshState()
+	if rerr != "control_plane_unavailable" {
+		t.Fatalf("refresh error must be reported for failed service roles, got %q", rerr)
+	}
+	// Old service profiles remain current and both slots keep their service states.
+	if h.m.profiles[domain.ProfileSlotA].Generation != 1 || h.m.profiles[domain.ProfileSlotB].Generation != 1 {
+		t.Fatalf("failed roles must keep old profiles: A=%#v B=%#v", h.m.profiles[domain.ProfileSlotA], h.m.profiles[domain.ProfileSlotB])
+	}
+	if len(h.m.pending) != 0 {
+		t.Fatalf("failed registrations must not leave pending profiles: %#v", h.m.pending)
+	}
+	if h.slot(domain.SlotA).State != domain.StateActive || h.slot(domain.SlotB).State != domain.StateStandby {
+		t.Fatalf("service slots must remain Active/Standby, got A=%s B=%s", h.slot(domain.SlotA).State, h.slot(domain.SlotB).State)
+	}
+	// The Active slot must have started a V probe bound to its old generation.
+	found := false
+	for _, raw := range collected {
+		if v, ok := raw.(EffectVerifyVless); ok && v.Slot == domain.SlotA && v.Gen == 1 && v.LinkID != "" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("Active slot must be probed with its old generation: vOps=%v cursor=%d canVerifyV=%v links=%d collected=%#v",
+			h.m.vOps[domain.SlotA], h.m.vCursor[domain.SlotA], h.m.canVerifyV(), len(h.m.vless), collected)
+	}
+}
