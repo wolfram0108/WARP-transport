@@ -37,7 +37,7 @@ tags: [warp-transport, mission, cycle1, plan, clients]
 
 ## 3. Очередность работ цикла 1
 
-**Состояние на 2026-12-28:** A выполнен (эталон `reference/pre-rewrite-27-12`); B–H — код и юнит-тесты пройдены; все внутренние пакеты имеют тесты, `go vet ./...` — 0, `go test ./... -count=1` и `go build ./...` зелёные на `e6805cf`. VM142 (24.10.8) и VM143 (25.12.6 apk): S1 без VLESS PASS (17.3 с на VM143), VLESS up, смена MTU/ротация, S3-VM/S4-VM/S5-VM PASS; на VM142 также target_unavailable, API/SSE/localdns и живой graceful-drain с реальным медленным соединением (15.006 с, forced=true, closed=1). Клиенты обновлены до `b66dec1`: S1 с чистого старта PASS (client1 34.7 с; client2 после внешнего WARP-handshake отказа — повтор 49.9 с), S2 10 МиБ 46.54/47.64 Мбит/с, два параллельных S3 (после восстановления 18/18), DNS/одинаковые адреса/ROM/API/SSE, live multi-link failover на client1. Не выполнены: I (живые отмена/таймаут in-flight, частичная регистрация (1 из 3), отказы отдельных стратегий провижининга, scheduled_refresh; откат при неудачном обновлении проверен вживую), J-остатки (live recover мультиссылок, дальнейшие естественные наблюдения), CI-workflow (GitHub Actions не запускался), прокликивание UI, K; `install.sh install` на реальных mipsel/aarch64 проверен (RC=0, client1/client2).
+**Состояние на 2026-12-28:** все этапы A–K и живые проверки закрыты; релиз 1.5 опубликован (`v1.5`, коммит `7510fff`): судья `PASS`, CI зелёный, 8 ассетов релиза сверены по SHA-256, `master` обновлён; все четыре роутера на 1.5, `up`, SOCKS 204. Подробности — в ROADMAP «ГДЕ СЕЙЧАС» и в разделах ниже.
 
 ### Этап A. Согласование и сохранение эталона
 
@@ -210,4 +210,11 @@ API снимка (`orchestrator.VlessInfo`) теперь отдаёт несек
 - client2: чистая установка, `version 1.5`, свежий поиск 3 кандидата/2 `WarpReady`, `up`, SOCKS 204 0.368 с; удержание 60 с — 11/11 SOCKS 204, 1×524288 Б HTTP 200, endpoint-ы/`issued_at 08:10:45Z` неизменны, `w_ok=30/w_fail=0`, `v_ok=31/v_fail=0`.
 - 192.168.1.242: чистая установка, `version 1.5`, свежий поиск 3/2, `up`, SOCKS 204 0.414 с, pier :8088 цел; удержание 60 с — 11/11 SOCKS 204, 1×524288 Б HTTP 200, endpoint-ы/`issued_at 08:12:59Z` неизменны, `w_ok=31/w_fail=0`, `v_ok=31/v_fail=0`.
 - router01: полная локальная подложка 25.12.7 aarch64 (AWG/meow/1.5 apk/SHA), чистая установка RC=0 за 40 с, `version 1.5`, свежий поиск 3/2, `up`, SOCKS 204 0.293 с, Tachyon 2 процесса живы; удержание 60 с — 12/12 SOCKS 204, 2×524288 Б HTTP 200, endpoint-ы/`issued_at 08:14:32Z` неизменны, `w_ok=32/w_fail=0`, `v_ok=34/v_fail=0`.
-- Evidence: `evidence/release-1.5/{vm142,vm143,client1,client2,router01,router242}.txt`. Push/tag/публикация не выполнялись; тег должен указывать на проверенный `4308e84`.
+- Evidence: `evidence/release-1.5/{vm142,vm143,client1,client2,router01,router242}.txt`. На момент приёмки кандидата push/tag/публикация не выполнялись; тег `v1.5` в итоге поставлен на `7510fff` (см. «Релиз 1.5»).
+
+### Релиз 1.5 (2026-12-28)
+
+- Судья выпуска `release_judge.py` актуализирован под текущий проект (коммит `7510fff`): манифест `internal/settings/preflight.conf`, список архитектур из матрицы `.github/workflows/release.yml`, проверка текущего manifest-driven retry в `install.sh`. Вердикт `PASS` для `v1.5` на `7510fff`, `release-verdicts/v1.5.json`, блокеров 0.
+- CI run `52257741730` (ветка `release-1.5`, `7510fff`): три build-job `success`, `release` skipped.
+- Тег `v1.5` на `7510fff` запушен; workflow run `52257945000`: три build-job и release-job `success`. Релиз https://github.com/wolfram0108/WARP-transport/releases/tag/v1.5: 8 ассетов (6 пакетов, `preflight.conf`, `SHA256SUMS`), SHA-256 всех 7 файлов из `SHA256SUMS` и API digest совпали.
+- `master` обновлён до `7510fff`; raw `install.sh` отдаёт `VERSION="1.5"`. Все четыре роутера на 1.5, `up`, SOCKS 204, `Tachyon` на router01 и pier :8088 на 242 целы.
